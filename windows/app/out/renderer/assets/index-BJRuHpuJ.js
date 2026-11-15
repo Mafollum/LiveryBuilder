@@ -34979,7 +34979,7 @@ function FixedList() {
 			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { children: "On the car" }),
 			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
 				className: "hint small",
-				children: "From the car's template. They sit on top of your design and are sent to the game with it."
+				children: "Where the car's number boards and mandatory stickers go, so you can design around them. The game adds these itself; they are not part of your livery."
 			}),
 			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", {
 				className: "items",
@@ -35569,20 +35569,6 @@ async function renderLivery(input, ctx) {
 		node.destroy();
 		await new Promise((r) => setTimeout(r, 0));
 	}
-	const sticker = finishById("sticker").rgb;
-	for (const f of input.fixed ?? []) {
-		const w = f.image.width;
-		const h = f.image.height;
-		const c = document.createElement("canvas");
-		c.width = w;
-		c.height = h;
-		const cctx = c.getContext("2d", { willReadFrequently: true });
-		cctx.drawImage(f.image, 0, 0);
-		const x0 = Math.max(0, f.x), y0 = Math.max(0, f.y);
-		const x1 = Math.min(width, f.x + w), y1 = Math.min(height, f.y + h);
-		if (x1 > x0 && y1 > y0) paintRegionAt(region, width, cctx.getImageData(x0 - f.x, y0 - f.y, x1 - x0, y1 - y0).data, x0, y0, x1 - x0, y1 - y0, sticker);
-		pctx.drawImage(c, f.x, f.y);
-	}
 	const paint = pctx.getImageData(0, 0, width, height).data;
 	applyLevels(paint, input.levels);
 	for (let i = 3; i < paint.length; i += 4) paint[i] = 255;
@@ -35738,8 +35724,7 @@ function Editor({ onBack, onSave }) {
 				height: s.panel.height,
 				carColour: s.project.carColour,
 				items: s.project.items,
-				levels: s.panel.levels,
-				fixed: shownFixed().filter((f) => f.shown)
+				levels: s.panel.levels
 			}, view.nodeContext);
 			const res = await window.lmu.writeLivery(files.paint, files.region, backup);
 			if (res.ok) setNotice(SENT, "success");
@@ -35753,11 +35738,7 @@ function Editor({ onBack, onSave }) {
 		} finally {
 			setSending(false);
 		}
-	}, [
-		sending,
-		setNotice,
-		shownFixed
-	]);
+	}, [sending, setNotice]);
 	(0, import_react.useEffect)(() => {
 		const onKey = (e) => {
 			if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && !isTyping(e.target)) {

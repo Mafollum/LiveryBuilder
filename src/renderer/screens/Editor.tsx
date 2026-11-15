@@ -108,7 +108,6 @@ export function Editor({ onBack, onSave }: Props): React.JSX.Element {
           carColour: s.project.carColour,
           items: s.project.items,
           levels: s.panel!.levels,
-          fixed: shownFixed().filter((f) => f.shown),
         },
         view.nodeContext,
       );
@@ -120,7 +119,7 @@ export function Editor({ onBack, onSave }: Props): React.JSX.Element {
     } finally {
       setSending(false);
     }
-  }, [sending, setNotice, shownFixed]);
+  }, [sending, setNotice]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

@@ -13,7 +13,7 @@ function FixedList(): React.JSX.Element | null {
   return (
     <div className="fixed-panel">
       <h3>On the car</h3>
-      <p className="hint small">From the car's template. They sit on top of your design and are sent to the game with it.</p>
+      <p className="hint small">Where the car's number boards and mandatory stickers go, so you can design around them. The game adds these itself; they are not part of your livery.</p>
       <ul className="items" aria-label="On the car">
         {labels.map((label) => {
           const shown = fixed.some((f) => f.label === label && fixedShown(f, visibility));

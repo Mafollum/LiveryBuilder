@@ -6,7 +6,7 @@ import { launchApp, makeSandbox, openCar, texturePixel, dragTexture } from './he
 
 const px = (img: { width: number; rgba: Uint8Array }, x: number, y: number) => [...img.rgba.subarray((y * img.width + x) * 4, (y * img.width + x) * 4 + 4)];
 
-test('fixed template elements sit on top of the design, can be switched off, and are sent to the game', async () => {
+test('fixed template elements are shown on top as a guide, can be switched off, and are never put in the livery', async () => {
   const sb = makeSandbox();
   const { app, page } = await launchApp(sb.env);
   try {
@@ -29,21 +29,17 @@ test('fixed template elements sit on top of the design, can be switched off, and
     await page.keyboard.press('Control+z');
     await expect.poll(() => texturePixel(page, 450, 260)).toEqual([0, 160, 0]);
 
+    await expect(page.getByText("The game adds these itself")).toBeVisible();
     await page.getByRole('button', { name: 'Send to game' }).click();
     await expect(page.getByText('Sent! Press RELOAD in the showroom.')).toBeVisible({ timeout: 20_000 });
     const dir = join(sb.lmu, 'UserData', 'Liveries');
     const paint = decodeTga32(new Uint8Array(readFileSync(join(dir, 'customskin.tga'))));
     const region = decodeTga32(new Uint8Array(readFileSync(join(dir, 'customskin_region.tga'))));
-    expect(px(paint, 450, 260)).toEqual([10, 135, 10, 255]); // green plate with the template's Levels
-    expect(px(region, 450, 260)).toEqual([255, 255, 255, 255]); // sticker finish
+    // the livery only has the user's design: the red rectangle under the plate, no plate, no sticker
+    expect(px(paint, 450, 260)).toEqual([210, 10, 10, 255]);
+    expect(px(region, 450, 260)).toEqual([0, 0, 0, 255]);
     expect(px(paint, 405, 215)).toEqual([210, 10, 10, 255]);
-    expect(px(region, 640, 535)).toEqual([255, 255, 255, 255]);
-
-    await page.getByRole('button', { name: 'Dismiss' }).click();
-    await page.getByRole('button', { name: 'Hide Number plates' }).click();
-    await page.getByRole('button', { name: 'Send to game' }).click();
-    await expect(page.getByText('Sent! Press RELOAD in the showroom.')).toBeVisible({ timeout: 20_000 });
-    const paint2 = decodeTga32(new Uint8Array(readFileSync(join(dir, 'customskin.tga'))));
-    expect(px(paint2, 450, 260)).toEqual([210, 10, 10, 255]);
+    expect(px(paint, 640, 535)).toEqual([210, 210, 210, 255]);
+    expect(px(region, 640, 535)).toEqual([0, 0, 0, 255]);
   } finally { await app.close(); }
 });
