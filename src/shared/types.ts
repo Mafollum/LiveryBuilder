@@ -73,6 +73,8 @@ export interface ImageItem extends ItemBase {
   assetId: string;
   /** the imported image before its background was removed */
   originalAssetId?: string;
+  /** eraser strokes applied to the image (image pixel coordinates) */
+  erase?: BrushStroke[];
   width: number;
   height: number;
 }

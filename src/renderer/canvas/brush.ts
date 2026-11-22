@@ -50,10 +50,11 @@ function prng(seed: number): () => number {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
+/** Seed from where the stroke starts only, so the part already drawn never changes while it grows. */
 const seedOf = (s: BrushStroke) => {
   let h = 2166136261;
-  for (let i = 0; i < Math.min(s.points.length, 16); i++) h = Math.imul(h ^ Math.round(s.points[i] * 10), 16777619);
-  return (h ^ s.points.length) >>> 0;
+  for (let i = 0; i < Math.min(s.points.length, 2); i++) h = Math.imul(h ^ Math.round(s.points[i] * 10), 16777619);
+  return h >>> 0;
 };
 /** Grain value 0..1 for a texture position (chalk). */
 const grain = (x: number, y: number) => {
@@ -62,15 +63,16 @@ const grain = (x: number, y: number) => {
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 };
 
-/** Calls f at points every `step` px along the stroke's path. */
-function alongPath(pts: number[], step: number, f: (x: number, y: number) => void): void {
-  f(pts[0], pts[1]);
+/** Calls f at points every `step` px along the stroke's path (with the dab's number). */
+function alongPath(pts: number[], step: number, f: (x: number, y: number, index: number) => void): void {
+  let index = 0;
+  f(pts[0], pts[1], index++);
   let carry = 0;
   for (let i = 2; i < pts.length; i += 2) {
     const x0 = pts[i - 2], y0 = pts[i - 1], x1 = pts[i], y1 = pts[i + 1];
     const len = Math.hypot(x1 - x0, y1 - y0);
     let d = step - carry;
-    for (; d <= len; d += step) f(x0 + ((x1 - x0) * d) / len, y0 + ((y1 - y0) * d) / len);
+    for (; d <= len; d += step) f(x0 + ((x1 - x0) * d) / len, y0 + ((y1 - y0) * d) / len, index++);
     carry = len - (d - step);
   }
 }
@@ -130,9 +132,11 @@ function drawShape(sc: CanvasRenderingContext2D, s: BrushStroke, pts: number[], 
       });
       break;
     case 'spray': {
-      const rnd = prng(seedOf(s));
+      const seed = seedOf(s);
       const dot = Math.max(0.7, size / 40);
-      alongPath(pts, Math.max(1, size / 4), (x, y) => {
+      alongPath(pts, Math.max(1, size / 4), (x, y, index) => {
+        // each dab has its own fixed pattern: earlier dabs don't change while the stroke grows
+        const rnd = prng((seed ^ Math.imul(index + 1, 0x9e3779b1)) >>> 0);
         for (let k = 0; k < Math.max(3, Math.round(size / 2)); k++) {
           const r = (size / 2) * Math.sqrt(rnd());
           const a = rnd() * Math.PI * 2;

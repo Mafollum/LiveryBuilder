@@ -1,10 +1,12 @@
 import Konva from 'konva';
-import type { BrushItem, Item, ShapeItem } from '../../shared/types';
+import type { BrushItem, ImageItem, Item, ShapeItem } from '../../shared/types';
 import type { BrushImage } from './brush';
 
 export interface NodeContext {
   getImage(assetId: string): CanvasImageSource | undefined;
   getBrush(item: BrushItem): BrushImage | null;
+  /** the image with its erase strokes applied (falls back to the plain asset image) */
+  getImageRaster?(item: ImageItem): CanvasImageSource | undefined;
 }
 
 /** Konva node type used for each item kind (shapes differ by shape). */
@@ -76,7 +78,7 @@ export function updateItemNode(node: Konva.Node, item: Item, ctx: NodeContext): 
       applyShape(shape, item);
       break;
     case 'image':
-      shape.setAttrs({ image: ctx.getImage(item.assetId), width: item.width, height: item.height });
+      shape.setAttrs({ image: ctx.getImageRaster?.(item) ?? ctx.getImage(item.assetId), width: item.width, height: item.height });
       break;
     case 'text':
       shape.setAttrs({

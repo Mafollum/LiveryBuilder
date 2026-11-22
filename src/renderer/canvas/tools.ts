@@ -1,5 +1,6 @@
 import Konva from 'konva';
-import type { BrushItem, BrushStroke, ShapeItem } from '../../shared/types';
+import type { BrushItem, BrushStroke, ImageItem, ShapeItem } from '../../shared/types';
+import { StrokePreview, type PreviewTarget } from './strokePreview';
 import { useEditor } from '../state/store';
 import { newBrushItem, newShapeItem } from '../state/factories';
 import type { CanvasView } from './CanvasView';
@@ -12,7 +13,14 @@ const DEFAULT_SIZE = 200;
 export class ToolController {
   private start: { x: number; y: number } | null = null;
   private preview: Konva.Shape | null = null;
-  private stroke: { mode: 'paint' | 'erase'; points: number[]; target: BrushItem | null; inverse: Konva.Transform } | null = null;
+  private stroke: {
+    mode: 'paint' | 'erase';
+    points: number[];
+    target: BrushItem | ImageItem | null;
+    inverse: Konva.Transform;
+    size: number;
+    live: StrokePreview;
+  } | null = null;
 
   /** Called when the eraser is used without a brush item selected. */
   onNotice: (message: string) => void = () => {};
@@ -57,12 +65,19 @@ export class ToolController {
     this.view.ui.add(this.preview);
   }
 
+  /** The stroke with the current brush settings, in the target's own coordinates. */
+  private strokeNow(): BrushStroke {
+    const b = useEditor.getState().brush;
+    const s = this.stroke!;
+    return { mode: s.mode, kind: b.kind, colour: b.colour, size: s.size, opacity: b.opacity, softness: b.softness, points: s.points };
+  }
+
   private beginStroke(mode: 'paint' | 'erase'): void {
     const st = useEditor.getState();
     const sel = st.project.items.find((i) => i.id === st.selectedId);
-    const target = sel?.type === 'brush' ? sel : null;
+    const target = sel?.type === 'brush' || (sel?.type === 'image' && mode === 'erase') ? sel : null;
     if (mode === 'erase' && !target) {
-      this.onNotice('The eraser only removes brush paint. Select a brush item in the list first.');
+      this.onNotice('The eraser works on brush paint and images. Select one in the Items list first.');
       return;
     }
     const p = this.view.pointer();
@@ -71,32 +86,23 @@ export class ToolController {
       ? new Konva.Transform().translate(target.x, target.y).rotate((target.rotation * Math.PI) / 180).scale(target.scaleX, target.scaleY).invert()
       : new Konva.Transform();
     const local = inverse.point(p);
-    this.stroke = { mode, points: [local.x, local.y], target, inverse };
-    const b = st.brush;
-    this.preview = new Konva.Line({
-      points: [p.x, p.y, p.x + 0.01, p.y],
-      stroke: mode === 'erase' ? '#ffffff' : b.colour,
-      opacity: mode === 'erase' ? 0.7 : b.opacity,
-      strokeWidth: b.size * (target ? Math.abs(target.scaleX) : 1),
-      lineCap: 'round',
-      lineJoin: 'round',
-      listening: false,
-    });
-    this.view.ui.add(this.preview);
-    this.view.ui.batchDraw();
+    // brush size is in texture pixels on screen; convert to the target's own (possibly scaled) pixels
+    const scale = target ? (Math.abs(target.scaleX) + Math.abs(target.scaleY)) / 2 || 1 : 1;
+    const preview: PreviewTarget = { item: target };
+    if (mode === 'erase' && target) preview.base = this.view.itemPicture(target) ?? undefined;
+    this.stroke = { mode, points: [local.x, local.y], target, inverse, size: st.brush.size / scale, live: new StrokePreview(this.view, preview) };
+    this.stroke.live.update(this.strokeNow());
   }
 
   private move(): void {
-    if (this.stroke && this.preview) {
+    if (this.stroke) {
       const p = this.view.pointer();
       if (!p) return;
       const local = this.stroke.inverse.point(p);
       const pts = this.stroke.points;
       if (Math.hypot(local.x - pts[pts.length - 2], local.y - pts[pts.length - 1]) < 1) return;
       pts.push(local.x, local.y);
-      const line = this.preview as Konva.Line;
-      line.points([...line.points(), p.x, p.y]);
-      this.view.ui.batchDraw();
+      this.stroke.live.update(this.strokeNow());
       return;
     }
     if (!this.start || !this.preview) return;
@@ -109,22 +115,20 @@ export class ToolController {
   }
 
   private endStroke(): void {
+    const stroke = this.strokeNow();
     const s = this.stroke!;
     this.stroke = null;
-    this.preview?.destroy();
-    this.preview = null;
-    this.view.ui.batchDraw();
+    s.live.flush();
     const st = useEditor.getState();
-    const b = st.brush;
-    const stroke: BrushStroke = { mode: s.mode, kind: b.kind, colour: b.colour, size: b.size, opacity: b.opacity, softness: b.softness, points: s.points };
-    if (s.target) {
-      const current = st.project.items.find((i) => i.id === s.target!.id);
-      if (current?.type === 'brush') st.updateItem(current.id, { strokes: [...current.strokes, stroke] });
-    } else {
+    const current = s.target ? st.project.items.find((i) => i.id === s.target!.id) : undefined;
+    if (current?.type === 'brush') st.updateItem(current.id, { strokes: [...current.strokes, stroke] });
+    else if (current?.type === 'image') st.updateItem(current.id, { erase: [...(current.erase ?? []), stroke] } as Partial<ImageItem>);
+    else if (!s.target) {
       const item = newBrushItem();
       item.strokes = [stroke];
       st.addItem(item);
     }
+    s.live.destroy();
   }
 
   private up = (): void => {

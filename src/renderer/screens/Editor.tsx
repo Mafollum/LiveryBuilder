@@ -14,6 +14,7 @@ import { importImageFile } from '../canvas/importImage';
 import { getAssetImage, loadImage } from '../state/assets';
 import { fixedShown } from '@shared/types';
 import { BrushCache } from '../canvas/brush';
+import { ImageRasterCache } from '../canvas/imageRaster';
 import { renderLiveryFiles } from '../export/renderLivery';
 import { Dialog } from '../components/Dialog';
 import { plainError } from '../messages';
@@ -155,9 +156,11 @@ export function Editor({ onBack, onSave }: Props): React.JSX.Element {
     viewRef.current = view;
     setCurrentView(view);
     const brushes = new BrushCache();
+    const images = new ImageRasterCache();
     view.nodeContext = {
       getImage: (id) => getAssetImage(id),
       getBrush: (item) => brushes.get(item),
+      getImageRaster: (item) => images.get(item, getAssetImage(item.assetId)),
     };
     (window as unknown as { __liveryBrushes?: BrushCache }).__liveryBrushes = brushes;
     const tools = new ToolController(view);
@@ -177,7 +180,9 @@ export function Editor({ onBack, onSave }: Props): React.JSX.Element {
     };
     const sync = () => {
       const s = useEditor.getState();
-      brushes.prune(new Set(s.project.items.map((i) => i.id)));
+      const ids = new Set(s.project.items.map((i) => i.id));
+      brushes.prune(ids);
+      images.prune(ids);
       view.syncItems(s.project.items, s.selectedId, s.tool === 'select');
       view.stage.container().style.cursor = s.tool === 'select' ? '' : 'crosshair';
     };

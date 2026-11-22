@@ -29939,7 +29939,7 @@ function updateItemNode(node, item, ctx) {
 			break;
 		case "image":
 			shape.setAttrs({
-				image: ctx.getImage(item.assetId),
+				image: ctx.getImageRaster?.(item) ?? ctx.getImage(item.assetId),
 				width: item.width,
 				height: item.height
 			});
@@ -30019,6 +30019,8 @@ var CanvasView = class {
 	resizeObserver;
 	ready = false;
 	itemNodes = /* @__PURE__ */ new Map();
+	/** An item being edited by a live stroke preview: kept hidden, with the preview right above it. */
+	editing = null;
 	lastItems = [];
 	selectMode = true;
 	transformer = new lib_default.Transformer({
@@ -30199,9 +30201,39 @@ var CanvasView = class {
 			node.destroy();
 			this.itemNodes.delete(id);
 		}
+		this.placeEditing();
 		const sel = selectedId ? this.itemNodes.get(selectedId) : void 0;
 		this.transformer.nodes(sel && selectMode && sel.visible() ? [sel] : []);
 		this.stage.batchDraw();
+	}
+	/** Starts showing a live preview group in place of an item (or above everything for a new item). */
+	beginEditing(id, group) {
+		this.editing = {
+			id,
+			group
+		};
+		this.items.add(group);
+		this.placeEditing();
+		this.items.batchDraw();
+	}
+	endEditing() {
+		const e = this.editing;
+		this.editing = null;
+		if (!e) return;
+		e.group.destroy();
+		const item = e.id ? this.lastItems.find((i) => i.id === e.id) : void 0;
+		const node = e.id ? this.itemNodes.get(e.id) : void 0;
+		if (node && item) node.visible(item.visible);
+		this.items.batchDraw();
+	}
+	placeEditing() {
+		const e = this.editing;
+		if (!e) return;
+		const node = e.id ? this.itemNodes.get(e.id) : void 0;
+		if (node) {
+			node.visible(false);
+			e.group.zIndex(Math.min(this.items.children.length - 1, node.zIndex() + 1));
+		} else e.group.moveToTop();
 	}
 	/** Shows the template's fixed elements that are switched on (in template order). */
 	setFixed(elements) {
@@ -30221,6 +30253,33 @@ var CanvasView = class {
 			if (node) updateItemNode(node, item, this.nodeContext);
 		}
 		this.stage.batchDraw();
+	}
+	itemNode(id) {
+		return this.itemNodes.get(id);
+	}
+	/** The picture an item draws, in its own coordinates (used to preview erasing). */
+	itemPicture(item) {
+		if (item.type === "brush") {
+			const b = this.nodeContext.getBrush(item);
+			return b ? {
+				image: b.canvas,
+				x: b.x,
+				y: b.y,
+				width: b.canvas.width,
+				height: b.canvas.height
+			} : null;
+		}
+		if (item.type === "image") {
+			const image = this.nodeContext.getImageRaster?.(item) ?? this.nodeContext.getImage(item.assetId);
+			return image ? {
+				image,
+				x: 0,
+				y: 0,
+				width: item.width,
+				height: item.height
+			} : null;
+		}
+		return null;
 	}
 	/** Centre of an item's drawn area in its own coordinates (the flip pivot). */
 	localCentre(id) {
@@ -30362,6 +30421,373 @@ function isFormControl(target) {
 	const tag = el.tagName.toLowerCase();
 	return isTyping(target) || tag === "input" || tag === "select";
 }
+// src/renderer/canvas/brush.ts
+/** Softness actually used: "soft" brushes are always at least half soft. */
+var softnessOf = (s) => s.kind === "soft" ? .5 + .5 * s.softness : s.kind === "hard" || !s.kind ? s.softness : 0;
+/** Extra margin around a stroke for its blur. */
+var blurOf = (s) => {
+	const soft = softnessOf(s);
+	return soft > 0 ? soft * s.size / 4 : 0;
+};
+function strokeBounds(s) {
+	if (s.points.length < 2) return null;
+	let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+	for (let i = 0; i < s.points.length; i += 2) {
+		minX = Math.min(minX, s.points[i]);
+		maxX = Math.max(maxX, s.points[i]);
+		minY = Math.min(minY, s.points[i + 1]);
+		maxY = Math.max(maxY, s.points[i + 1]);
+	}
+	const m = s.size * .75 + blurOf(s) * 3 + 2;
+	return {
+		x: Math.floor(minX - m),
+		y: Math.floor(minY - m),
+		w: Math.ceil(maxX - minX + 2 * m),
+		h: Math.ceil(maxY - minY + 2 * m)
+	};
+}
+/** Area covered by the paint strokes, in the brush item's own coordinates (not clipped). */
+function brushLocalBounds(strokes) {
+	let b = null;
+	for (const s of strokes) {
+		if (s.mode !== "paint") continue;
+		const sb = strokeBounds(s);
+		if (!sb) continue;
+		if (!b) b = sb;
+		else {
+			const x = Math.min(b.x, sb.x), y = Math.min(b.y, sb.y);
+			b = {
+				x,
+				y,
+				w: Math.max(b.x + b.w, sb.x + sb.w) - x,
+				h: Math.max(b.y + b.h, sb.y + sb.h) - y
+			};
+		}
+	}
+	return b;
+}
+/** Deterministic random numbers, so a stroke always looks the same when it is redrawn. */
+function prng(seed) {
+	let a = seed >>> 0;
+	return () => {
+		a = a + 1831565813 >>> 0;
+		let t = a;
+		t = Math.imul(t ^ t >>> 15, t | 1);
+		t ^= t + Math.imul(t ^ t >>> 7, t | 61);
+		return ((t ^ t >>> 14) >>> 0) / 4294967296;
+	};
+}
+/** Seed from where the stroke starts only, so the part already drawn never changes while it grows. */
+var seedOf = (s) => {
+	let h = 2166136261;
+	for (let i = 0; i < Math.min(s.points.length, 2); i++) h = Math.imul(h ^ Math.round(s.points[i] * 10), 16777619);
+	return h >>> 0;
+};
+/** Grain value 0..1 for a texture position (chalk). */
+var grain = (x, y) => {
+	let h = Math.imul(x, 374761393) + Math.imul(y, 668265263);
+	h = Math.imul(h ^ h >>> 13, 1274126177);
+	return ((h ^ h >>> 16) >>> 0) / 4294967296;
+};
+/** Calls f at points every `step` px along the stroke's path (with the dab's number). */
+function alongPath(pts, step, f) {
+	let index = 0;
+	f(pts[0], pts[1], index++);
+	let carry = 0;
+	for (let i = 2; i < pts.length; i += 2) {
+		const x0 = pts[i - 2], y0 = pts[i - 1], x1 = pts[i], y1 = pts[i + 1];
+		const len = Math.hypot(x1 - x0, y1 - y0);
+		let d = step - carry;
+		for (; d <= len; d += step) f(x0 + (x1 - x0) * d / len, y0 + (y1 - y0) * d / len, index++);
+		carry = len - (d - step);
+	}
+}
+function polyline(sc, pts) {
+	sc.beginPath();
+	sc.moveTo(pts[0], pts[1]);
+	if (pts.length === 2) sc.lineTo(pts[0] + .01, pts[1]);
+	for (let i = 2; i < pts.length; i += 2) sc.lineTo(pts[i], pts[i + 1]);
+	sc.stroke();
+}
+/** Draws the stroke's shape (full strength) into the scratch canvas, in the scratch's coordinates. */
+function drawShape(sc, s, pts, ox, oy) {
+	const size = s.size;
+	sc.strokeStyle = s.colour;
+	sc.fillStyle = s.colour;
+	switch (s.kind ?? "hard") {
+		case "hard":
+		case "soft": {
+			const soft = softnessOf(s);
+			const blur = blurOf(s);
+			sc.filter = blur > 0 ? `blur(${blur}px)` : "none";
+			sc.lineCap = "round";
+			sc.lineJoin = "round";
+			sc.lineWidth = size * (1 - .5 * soft);
+			polyline(sc, pts);
+			sc.filter = "none";
+			break;
+		}
+		case "pencil": {
+			sc.lineCap = "round";
+			sc.lineJoin = "round";
+			sc.lineWidth = size;
+			polyline(sc, pts);
+			const img = sc.getImageData(0, 0, sc.canvas.width, sc.canvas.height);
+			const d = img.data;
+			for (let i = 3; i < d.length; i += 4) d[i] = d[i] >= 128 ? 255 : 0;
+			sc.putImageData(img, 0, 0);
+			break;
+		}
+		case "marker":
+			sc.lineCap = "square";
+			sc.lineJoin = "miter";
+			sc.lineWidth = size;
+			polyline(sc, pts);
+			break;
+		case "calligraphy":
+			alongPath(pts, .75, (x, y) => {
+				sc.save();
+				sc.translate(x, y);
+				sc.rotate(Math.PI / 4);
+				sc.fillRect(-size / 2, -size * .075, size, size * .15);
+				sc.restore();
+			});
+			break;
+		case "spray": {
+			const seed = seedOf(s);
+			const dot = Math.max(.7, size / 40);
+			alongPath(pts, Math.max(1, size / 4), (x, y, index) => {
+				const rnd = prng((seed ^ Math.imul(index + 1, 2654435761)) >>> 0);
+				for (let k = 0; k < Math.max(3, Math.round(size / 2)); k++) {
+					const r = size / 2 * Math.sqrt(rnd());
+					const a = rnd() * Math.PI * 2;
+					sc.beginPath();
+					sc.arc(x + r * Math.cos(a), y + r * Math.sin(a), dot, 0, Math.PI * 2);
+					sc.fill();
+				}
+			});
+			break;
+		}
+		case "airbrush": {
+			const r = size / 2;
+			const [cr, cg, cb] = hexRgb(s.colour);
+			alongPath(pts, Math.max(1, size / 10), (x, y) => {
+				const g = sc.createRadialGradient(x, y, 0, x, y, r);
+				g.addColorStop(0, `rgba(${cr},${cg},${cb},0.12)`);
+				g.addColorStop(Math.min(.95, .3 + .6 * (1 - s.softness)), `rgba(${cr},${cg},${cb},0.06)`);
+				g.addColorStop(1, `rgba(${cr},${cg},${cb},0)`);
+				sc.fillStyle = g;
+				sc.fillRect(x - r, y - r, size, size);
+			});
+			break;
+		}
+		case "chalk": {
+			sc.lineCap = "round";
+			sc.lineJoin = "round";
+			sc.lineWidth = size;
+			polyline(sc, pts);
+			const img = sc.getImageData(0, 0, sc.canvas.width, sc.canvas.height);
+			const d = img.data;
+			const w = sc.canvas.width;
+			for (let i = 3, p = 0; i < d.length; i += 4, p++) {
+				if (!d[i]) continue;
+				const g = grain(p % w + ox, Math.floor(p / w) + oy);
+				d[i] = g > .4 ? d[i] : Math.round(d[i] * g * .5);
+			}
+			sc.putImageData(img, 0, 0);
+			break;
+		}
+	}
+}
+function hexRgb(hex) {
+	const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex);
+	return m ? [
+		parseInt(m[1], 16),
+		parseInt(m[2], 16),
+		parseInt(m[3], 16)
+	] : [
+		0,
+		0,
+		0
+	];
+}
+/** Draws one stroke with its brush type, composited with the stroke's opacity (or erasing). */
+function drawStroke(ctx, s) {
+	const b = strokeBounds(s);
+	if (!b) return;
+	const scratch = document.createElement("canvas");
+	scratch.width = Math.max(1, b.w);
+	scratch.height = Math.max(1, b.h);
+	drawShape(scratch.getContext("2d", { willReadFrequently: s.kind === "pencil" || s.kind === "chalk" }), s, s.points.map((v, i) => v - (i % 2 === 0 ? b.x : b.y)), b.x, b.y);
+	ctx.save();
+	ctx.globalAlpha = s.opacity;
+	ctx.globalCompositeOperation = s.mode === "erase" ? "destination-out" : "source-over";
+	ctx.drawImage(scratch, b.x, b.y);
+	ctx.restore();
+}
+var MAX_SIDE$1 = 8192;
+var inside = (inner, outer) => inner.x >= outer.x && inner.y >= outer.y && inner.x + inner.w <= outer.x + outer.w && inner.y + inner.h <= outer.y + outer.h;
+/**
+* One canvas per brush item, just big enough for its paint, in the item's own coordinates
+* (so moved, flipped or rotated brush items keep working). Redrawn incrementally while strokes
+* are only appended inside the current area; redrawn fully otherwise (e.g. after undo).
+*/
+var BrushCache = class {
+	entries = /* @__PURE__ */ new Map();
+	get(item) {
+		const bounds = brushLocalBounds(item.strokes);
+		if (!bounds) {
+			this.entries.delete(item.id);
+			return null;
+		}
+		let e = this.entries.get(item.id);
+		if (e && e.strokes === item.strokes) return e.image;
+		const prev = e?.strokes ?? [];
+		const appended = !!e && prev.length <= item.strokes.length && prev.every((s, i) => item.strokes[i] === s) && inside(bounds, e.bounds);
+		if (!appended) {
+			const canvas = document.createElement("canvas");
+			canvas.width = Math.min(MAX_SIDE$1, Math.max(1, bounds.w));
+			canvas.height = Math.min(MAX_SIDE$1, Math.max(1, bounds.h));
+			e = {
+				image: {
+					canvas,
+					x: bounds.x,
+					y: bounds.y
+				},
+				bounds,
+				strokes: []
+			};
+			this.entries.set(item.id, e);
+		}
+		const ctx = e.image.canvas.getContext("2d");
+		ctx.save();
+		ctx.translate(-e.image.x, -e.image.y);
+		for (let i = appended ? prev.length : 0; i < item.strokes.length; i++) drawStroke(ctx, item.strokes[i]);
+		ctx.restore();
+		e.strokes = item.strokes;
+		return e.image;
+	}
+	/** Forgets brush images of items that are no longer in the project (they are rebuilt on undo). */
+	prune(liveIds) {
+		for (const id of this.entries.keys()) if (!liveIds.has(id)) this.entries.delete(id);
+	}
+	clear() {
+		this.entries.clear();
+	}
+};
+// src/renderer/canvas/strokePreview.ts
+/**
+* Shows a stroke while it is being drawn exactly as it will look: painted strokes are drawn with the
+* real brush; erasing shows the item with the erasure applied. Placed in the items layer right above
+* the target, so stickers and the off-car veil still cover it like the final result.
+*/
+var StrokePreview = class {
+	view;
+	target;
+	group;
+	image = new lib_default.Image({
+		image: void 0,
+		listening: false
+	});
+	work = null;
+	frame = 0;
+	stroke = null;
+	layer;
+	constructor(view, target) {
+		this.view = view;
+		this.target = target;
+		this.layer = view.items;
+		const t = target.item;
+		this.group = new lib_default.Group({
+			x: t?.x ?? 0,
+			y: t?.y ?? 0,
+			rotation: t?.rotation ?? 0,
+			scaleX: t?.scaleX ?? 1,
+			scaleY: t?.scaleY ?? 1,
+			opacity: t?.opacity ?? 1,
+			listening: false
+		});
+		this.group.add(this.image);
+		if (target.base) {
+			const b = target.base;
+			this.work = document.createElement("canvas");
+			this.work.width = Math.max(1, b.width);
+			this.work.height = Math.max(1, b.height);
+			this.work.getContext("2d").drawImage(b.image, 0, 0);
+			this.image.setAttrs({
+				image: this.work,
+				x: b.x,
+				y: b.y,
+				width: this.work.width,
+				height: this.work.height
+			});
+		}
+		view.beginEditing(target.base ? target.item?.id ?? null : null, this.group);
+		if (!target.base && target.item) this.group.zIndex(Math.min(this.layer.children.length - 1, (view.itemNode(target.item.id)?.zIndex() ?? 0) + 1));
+	}
+	/** Schedules a redraw with the stroke as it is now. */
+	update(stroke) {
+		this.stroke = stroke;
+		if (this.frame) return;
+		this.frame = requestAnimationFrame(() => {
+			this.frame = 0;
+			this.render();
+		});
+	}
+	render() {
+		const s = this.stroke;
+		const bounds = s && strokeBounds(s);
+		if (!s || !bounds) return;
+		if (this.work && this.target.base) {
+			const b = this.target.base;
+			const ctx = this.work.getContext("2d");
+			const rx = Math.max(0, Math.floor(bounds.x - b.x)), ry = Math.max(0, Math.floor(bounds.y - b.y));
+			const rw = Math.min(this.work.width, Math.ceil(bounds.x - b.x + bounds.w)) - rx;
+			const rh = Math.min(this.work.height, Math.ceil(bounds.y - b.y + bounds.h)) - ry;
+			if (rw > 0 && rh > 0) {
+				ctx.save();
+				ctx.globalCompositeOperation = "copy";
+				ctx.beginPath();
+				ctx.rect(rx, ry, rw, rh);
+				ctx.clip();
+				ctx.drawImage(b.image, 0, 0);
+				ctx.restore();
+				ctx.save();
+				ctx.beginPath();
+				ctx.rect(rx, ry, rw, rh);
+				ctx.clip();
+				ctx.translate(-b.x, -b.y);
+				drawStroke(ctx, s);
+				ctx.restore();
+			}
+		} else {
+			const c = document.createElement("canvas");
+			c.width = Math.max(1, bounds.w);
+			c.height = Math.max(1, bounds.h);
+			const ctx = c.getContext("2d");
+			ctx.translate(-bounds.x, -bounds.y);
+			drawStroke(ctx, s);
+			this.image.setAttrs({
+				image: c,
+				x: bounds.x,
+				y: bounds.y,
+				width: c.width,
+				height: c.height
+			});
+		}
+		this.layer.batchDraw();
+	}
+	/** Draws the latest state immediately (used right before committing). */
+	flush() {
+		if (this.frame) cancelAnimationFrame(this.frame);
+		this.frame = 0;
+		this.render();
+	}
+	destroy() {
+		if (this.frame) cancelAnimationFrame(this.frame);
+		this.view.endEditing();
+	}
+};
 // src/shared/finish.ts
 var FINISHES = [
 	{
@@ -30551,57 +30977,54 @@ var ToolController = class {
 		});
 		this.view.ui.add(this.preview);
 	}
+	/** The stroke with the current brush settings, in the target's own coordinates. */
+	strokeNow() {
+		const b = useEditor.getState().brush;
+		const s = this.stroke;
+		return {
+			mode: s.mode,
+			kind: b.kind,
+			colour: b.colour,
+			size: s.size,
+			opacity: b.opacity,
+			softness: b.softness,
+			points: s.points
+		};
+	}
 	beginStroke(mode) {
 		const st = useEditor.getState();
 		const sel = st.project.items.find((i) => i.id === st.selectedId);
-		const target = sel?.type === "brush" ? sel : null;
+		const target = sel?.type === "brush" || sel?.type === "image" && mode === "erase" ? sel : null;
 		if (mode === "erase" && !target) {
-			this.onNotice("The eraser only removes brush paint. Select a brush item in the list first.");
+			this.onNotice("The eraser works on brush paint and images. Select one in the Items list first.");
 			return;
 		}
 		const p = this.view.pointer();
 		if (!p) return;
 		const inverse = target ? new lib_default.Transform().translate(target.x, target.y).rotate(target.rotation * Math.PI / 180).scale(target.scaleX, target.scaleY).invert() : new lib_default.Transform();
 		const local = inverse.point(p);
+		const scale = target ? (Math.abs(target.scaleX) + Math.abs(target.scaleY)) / 2 || 1 : 1;
+		const preview = { item: target };
+		if (mode === "erase" && target) preview.base = this.view.itemPicture(target) ?? void 0;
 		this.stroke = {
 			mode,
 			points: [local.x, local.y],
 			target,
-			inverse
+			inverse,
+			size: st.brush.size / scale,
+			live: new StrokePreview(this.view, preview)
 		};
-		const b = st.brush;
-		this.preview = new lib_default.Line({
-			points: [
-				p.x,
-				p.y,
-				p.x + .01,
-				p.y
-			],
-			stroke: mode === "erase" ? "#ffffff" : b.colour,
-			opacity: mode === "erase" ? .7 : b.opacity,
-			strokeWidth: b.size * (target ? Math.abs(target.scaleX) : 1),
-			lineCap: "round",
-			lineJoin: "round",
-			listening: false
-		});
-		this.view.ui.add(this.preview);
-		this.view.ui.batchDraw();
+		this.stroke.live.update(this.strokeNow());
 	}
 	move() {
-		if (this.stroke && this.preview) {
+		if (this.stroke) {
 			const p = this.view.pointer();
 			if (!p) return;
 			const local = this.stroke.inverse.point(p);
 			const pts = this.stroke.points;
 			if (Math.hypot(local.x - pts[pts.length - 2], local.y - pts[pts.length - 1]) < 1) return;
 			pts.push(local.x, local.y);
-			const line = this.preview;
-			line.points([
-				...line.points(),
-				p.x,
-				p.y
-			]);
-			this.view.ui.batchDraw();
+			this.stroke.live.update(this.strokeNow());
 			return;
 		}
 		if (!this.start || !this.preview) return;
@@ -30627,30 +31050,20 @@ var ToolController = class {
 		this.view.ui.batchDraw();
 	}
 	endStroke() {
+		const stroke = this.strokeNow();
 		const s = this.stroke;
 		this.stroke = null;
-		this.preview?.destroy();
-		this.preview = null;
-		this.view.ui.batchDraw();
+		s.live.flush();
 		const st = useEditor.getState();
-		const b = st.brush;
-		const stroke = {
-			mode: s.mode,
-			kind: b.kind,
-			colour: b.colour,
-			size: b.size,
-			opacity: b.opacity,
-			softness: b.softness,
-			points: s.points
-		};
-		if (s.target) {
-			const current = st.project.items.find((i) => i.id === s.target.id);
-			if (current?.type === "brush") st.updateItem(current.id, { strokes: [...current.strokes, stroke] });
-		} else {
+		const current = s.target ? st.project.items.find((i) => i.id === s.target.id) : void 0;
+		if (current?.type === "brush") st.updateItem(current.id, { strokes: [...current.strokes, stroke] });
+		else if (current?.type === "image") st.updateItem(current.id, { erase: [...current.erase ?? [], stroke] });
+		else if (!s.target) {
 			const item = newBrushItem();
 			item.strokes = [stroke];
 			st.addItem(item);
 		}
+		s.live.destroy();
 	}
 	up = () => {
 		if (this.stroke) {
@@ -34603,10 +35016,11 @@ function BackgroundTools({ item }) {
 					}),
 					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 						type: "button",
-						disabled: !!busy || !item.originalAssetId,
+						disabled: !!busy || !item.originalAssetId && !item.erase?.length,
 						onClick: () => useEditor.getState().updateItem(item.id, {
-							assetId: item.originalAssetId,
-							originalAssetId: void 0
+							assetId: item.originalAssetId ?? item.assetId,
+							originalAssetId: void 0,
+							erase: void 0
 						}),
 						children: "Restore original"
 					})
@@ -34760,7 +35174,7 @@ function PropertiesPanel({ children }) {
 			}),
 			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
 				className: "hint small",
-				children: tool === "brush" ? "Painting adds to the selected brush item, or starts a new one." : "The eraser removes paint from the selected brush item only."
+				children: tool === "brush" ? "Painting adds to the selected brush item, or starts a new one." : "The eraser works on the selected brush paint or image."
 			})
 		]
 	});
@@ -35135,7 +35549,7 @@ function TextOverlay({ edit, holder, defaultFont, defaultSize, onCommit, onCance
 }
 // src/renderer/canvas/importImage.ts
 var BAD_IMAGE = "Can't open this file. Use PNG, JPG, WebP or SVG.";
-var MAX_SIDE$1 = 4096;
+var MAX_SIDE = 4096;
 var TYPES = {
 	png: "image/png",
 	jpg: "image/jpeg",
@@ -35174,15 +35588,15 @@ async function importImageFile(file, place) {
 		if (mime !== "image/svg+xml") (await createImageBitmap(new Blob([bytes], { type: mime }))).close();
 		if (mime === "image/svg+xml") {
 			const [sw, sh] = svgSize(new TextDecoder().decode(bytes), img);
-			const k = MAX_SIDE$1 / Math.max(sw, sh);
+			const k = MAX_SIDE / Math.max(sw, sh);
 			bytes = await toPng(img, Math.round(sw * k), Math.round(sh * k));
 			storedMime = "image/png";
 		} else {
 			const w = img.naturalWidth;
 			const h = img.naturalHeight;
 			if (!w || !h) return { error: BAD_IMAGE };
-			if (Math.max(w, h) > MAX_SIDE$1) {
-				const k = MAX_SIDE$1 / Math.max(w, h);
+			if (Math.max(w, h) > MAX_SIDE) {
+				const k = MAX_SIDE / Math.max(w, h);
 				bytes = await toPng(img, Math.round(w * k), Math.round(h * k));
 				storedMime = "image/png";
 			}
@@ -35201,255 +35615,38 @@ async function importImageFile(file, place) {
 		return { error: BAD_IMAGE };
 	}
 }
-// src/renderer/canvas/brush.ts
-/** Softness actually used: "soft" brushes are always at least half soft. */
-var softnessOf = (s) => s.kind === "soft" ? .5 + .5 * s.softness : s.kind === "hard" || !s.kind ? s.softness : 0;
-/** Extra margin around a stroke for its blur. */
-var blurOf = (s) => {
-	const soft = softnessOf(s);
-	return soft > 0 ? soft * s.size / 4 : 0;
-};
-function strokeBounds(s) {
-	if (s.points.length < 2) return null;
-	let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-	for (let i = 0; i < s.points.length; i += 2) {
-		minX = Math.min(minX, s.points[i]);
-		maxX = Math.max(maxX, s.points[i]);
-		minY = Math.min(minY, s.points[i + 1]);
-		maxY = Math.max(maxY, s.points[i + 1]);
-	}
-	const m = s.size * .75 + blurOf(s) * 3 + 2;
-	return {
-		x: Math.floor(minX - m),
-		y: Math.floor(minY - m),
-		w: Math.ceil(maxX - minX + 2 * m),
-		h: Math.ceil(maxY - minY + 2 * m)
-	};
-}
-/** Area covered by the paint strokes, in the brush item's own coordinates (not clipped). */
-function brushLocalBounds(strokes) {
-	let b = null;
-	for (const s of strokes) {
-		if (s.mode !== "paint") continue;
-		const sb = strokeBounds(s);
-		if (!sb) continue;
-		if (!b) b = sb;
-		else {
-			const x = Math.min(b.x, sb.x), y = Math.min(b.y, sb.y);
-			b = {
-				x,
-				y,
-				w: Math.max(b.x + b.w, sb.x + sb.w) - x,
-				h: Math.max(b.y + b.h, sb.y + sb.h) - y
-			};
-		}
-	}
-	return b;
-}
-/** Deterministic random numbers, so a stroke always looks the same when it is redrawn. */
-function prng(seed) {
-	let a = seed >>> 0;
-	return () => {
-		a = a + 1831565813 >>> 0;
-		let t = a;
-		t = Math.imul(t ^ t >>> 15, t | 1);
-		t ^= t + Math.imul(t ^ t >>> 7, t | 61);
-		return ((t ^ t >>> 14) >>> 0) / 4294967296;
-	};
-}
-var seedOf = (s) => {
-	let h = 2166136261;
-	for (let i = 0; i < Math.min(s.points.length, 16); i++) h = Math.imul(h ^ Math.round(s.points[i] * 10), 16777619);
-	return (h ^ s.points.length) >>> 0;
-};
-/** Grain value 0..1 for a texture position (chalk). */
-var grain = (x, y) => {
-	let h = Math.imul(x, 374761393) + Math.imul(y, 668265263);
-	h = Math.imul(h ^ h >>> 13, 1274126177);
-	return ((h ^ h >>> 16) >>> 0) / 4294967296;
-};
-/** Calls f at points every `step` px along the stroke's path. */
-function alongPath(pts, step, f) {
-	f(pts[0], pts[1]);
-	let carry = 0;
-	for (let i = 2; i < pts.length; i += 2) {
-		const x0 = pts[i - 2], y0 = pts[i - 1], x1 = pts[i], y1 = pts[i + 1];
-		const len = Math.hypot(x1 - x0, y1 - y0);
-		let d = step - carry;
-		for (; d <= len; d += step) f(x0 + (x1 - x0) * d / len, y0 + (y1 - y0) * d / len);
-		carry = len - (d - step);
-	}
-}
-function polyline(sc, pts) {
-	sc.beginPath();
-	sc.moveTo(pts[0], pts[1]);
-	if (pts.length === 2) sc.lineTo(pts[0] + .01, pts[1]);
-	for (let i = 2; i < pts.length; i += 2) sc.lineTo(pts[i], pts[i + 1]);
-	sc.stroke();
-}
-/** Draws the stroke's shape (full strength) into the scratch canvas, in the scratch's coordinates. */
-function drawShape(sc, s, pts, ox, oy) {
-	const size = s.size;
-	sc.strokeStyle = s.colour;
-	sc.fillStyle = s.colour;
-	switch (s.kind ?? "hard") {
-		case "hard":
-		case "soft": {
-			const soft = softnessOf(s);
-			const blur = blurOf(s);
-			sc.filter = blur > 0 ? `blur(${blur}px)` : "none";
-			sc.lineCap = "round";
-			sc.lineJoin = "round";
-			sc.lineWidth = size * (1 - .5 * soft);
-			polyline(sc, pts);
-			sc.filter = "none";
-			break;
-		}
-		case "pencil": {
-			sc.lineCap = "round";
-			sc.lineJoin = "round";
-			sc.lineWidth = size;
-			polyline(sc, pts);
-			const img = sc.getImageData(0, 0, sc.canvas.width, sc.canvas.height);
-			const d = img.data;
-			for (let i = 3; i < d.length; i += 4) d[i] = d[i] >= 128 ? 255 : 0;
-			sc.putImageData(img, 0, 0);
-			break;
-		}
-		case "marker":
-			sc.lineCap = "square";
-			sc.lineJoin = "miter";
-			sc.lineWidth = size;
-			polyline(sc, pts);
-			break;
-		case "calligraphy":
-			alongPath(pts, .75, (x, y) => {
-				sc.save();
-				sc.translate(x, y);
-				sc.rotate(Math.PI / 4);
-				sc.fillRect(-size / 2, -size * .075, size, size * .15);
-				sc.restore();
-			});
-			break;
-		case "spray": {
-			const rnd = prng(seedOf(s));
-			const dot = Math.max(.7, size / 40);
-			alongPath(pts, Math.max(1, size / 4), (x, y) => {
-				for (let k = 0; k < Math.max(3, Math.round(size / 2)); k++) {
-					const r = size / 2 * Math.sqrt(rnd());
-					const a = rnd() * Math.PI * 2;
-					sc.beginPath();
-					sc.arc(x + r * Math.cos(a), y + r * Math.sin(a), dot, 0, Math.PI * 2);
-					sc.fill();
-				}
-			});
-			break;
-		}
-		case "airbrush": {
-			const r = size / 2;
-			const [cr, cg, cb] = hexRgb(s.colour);
-			alongPath(pts, Math.max(1, size / 10), (x, y) => {
-				const g = sc.createRadialGradient(x, y, 0, x, y, r);
-				g.addColorStop(0, `rgba(${cr},${cg},${cb},0.12)`);
-				g.addColorStop(Math.min(.95, .3 + .6 * (1 - s.softness)), `rgba(${cr},${cg},${cb},0.06)`);
-				g.addColorStop(1, `rgba(${cr},${cg},${cb},0)`);
-				sc.fillStyle = g;
-				sc.fillRect(x - r, y - r, size, size);
-			});
-			break;
-		}
-		case "chalk": {
-			sc.lineCap = "round";
-			sc.lineJoin = "round";
-			sc.lineWidth = size;
-			polyline(sc, pts);
-			const img = sc.getImageData(0, 0, sc.canvas.width, sc.canvas.height);
-			const d = img.data;
-			const w = sc.canvas.width;
-			for (let i = 3, p = 0; i < d.length; i += 4, p++) {
-				if (!d[i]) continue;
-				const g = grain(p % w + ox, Math.floor(p / w) + oy);
-				d[i] = g > .4 ? d[i] : Math.round(d[i] * g * .5);
-			}
-			sc.putImageData(img, 0, 0);
-			break;
-		}
-	}
-}
-function hexRgb(hex) {
-	const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex);
-	return m ? [
-		parseInt(m[1], 16),
-		parseInt(m[2], 16),
-		parseInt(m[3], 16)
-	] : [
-		0,
-		0,
-		0
-	];
-}
-/** Draws one stroke with its brush type, composited with the stroke's opacity (or erasing). */
-function drawStroke(ctx, s) {
-	const b = strokeBounds(s);
-	if (!b) return;
-	const scratch = document.createElement("canvas");
-	scratch.width = Math.max(1, b.w);
-	scratch.height = Math.max(1, b.h);
-	drawShape(scratch.getContext("2d", { willReadFrequently: s.kind === "pencil" || s.kind === "chalk" }), s, s.points.map((v, i) => v - (i % 2 === 0 ? b.x : b.y)), b.x, b.y);
-	ctx.save();
-	ctx.globalAlpha = s.opacity;
-	ctx.globalCompositeOperation = s.mode === "erase" ? "destination-out" : "source-over";
-	ctx.drawImage(scratch, b.x, b.y);
-	ctx.restore();
-}
-var MAX_SIDE = 8192;
-var inside = (inner, outer) => inner.x >= outer.x && inner.y >= outer.y && inner.x + inner.w <= outer.x + outer.w && inner.y + inner.h <= outer.y + outer.h;
-/**
-* One canvas per brush item, just big enough for its paint, in the item's own coordinates
-* (so moved, flipped or rotated brush items keep working). Redrawn incrementally while strokes
-* are only appended inside the current area; redrawn fully otherwise (e.g. after undo).
-*/
-var BrushCache = class {
+// src/renderer/canvas/imageRaster.ts
+/** Images with eraser strokes applied, redrawn incrementally while strokes are only appended. */
+var ImageRasterCache = class {
 	entries = /* @__PURE__ */ new Map();
-	get(item) {
-		const bounds = brushLocalBounds(item.strokes);
-		if (!bounds) {
+	get(item, image) {
+		if (!image || !item.erase?.length) {
 			this.entries.delete(item.id);
-			return null;
+			return image;
 		}
 		let e = this.entries.get(item.id);
-		if (e && e.strokes === item.strokes) return e.image;
-		const prev = e?.strokes ?? [];
-		const appended = !!e && prev.length <= item.strokes.length && prev.every((s, i) => item.strokes[i] === s) && inside(bounds, e.bounds);
+		if (e && e.assetId === item.assetId && e.strokes === item.erase) return e.canvas;
+		const prev = e && e.assetId === item.assetId ? e.strokes : [];
+		const appended = !!e && e.assetId === item.assetId && prev.length <= item.erase.length && prev.every((s, i) => item.erase[i] === s);
 		if (!appended) {
 			const canvas = document.createElement("canvas");
-			canvas.width = Math.min(MAX_SIDE, Math.max(1, bounds.w));
-			canvas.height = Math.min(MAX_SIDE, Math.max(1, bounds.h));
+			canvas.width = image.naturalWidth || item.width;
+			canvas.height = image.naturalHeight || item.height;
+			canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
 			e = {
-				image: {
-					canvas,
-					x: bounds.x,
-					y: bounds.y
-				},
-				bounds,
+				assetId: item.assetId,
+				canvas,
 				strokes: []
 			};
 			this.entries.set(item.id, e);
 		}
-		const ctx = e.image.canvas.getContext("2d");
-		ctx.save();
-		ctx.translate(-e.image.x, -e.image.y);
-		for (let i = appended ? prev.length : 0; i < item.strokes.length; i++) drawStroke(ctx, item.strokes[i]);
-		ctx.restore();
-		e.strokes = item.strokes;
-		return e.image;
+		const ctx = e.canvas.getContext("2d");
+		for (let i = appended ? prev.length : 0; i < item.erase.length; i++) drawStroke(ctx, item.erase[i]);
+		e.strokes = item.erase;
+		return e.canvas;
 	}
-	/** Forgets brush images of items that are no longer in the project (they are rebuilt on undo). */
 	prune(liveIds) {
 		for (const id of this.entries.keys()) if (!liveIds.has(id)) this.entries.delete(id);
-	}
-	clear() {
-		this.entries.clear();
 	}
 };
 // src/shared/levels.ts
@@ -35776,9 +35973,11 @@ function Editor({ onBack, onSave }) {
 		viewRef.current = view;
 		setCurrentView(view);
 		const brushes = new BrushCache();
+		const images = new ImageRasterCache();
 		view.nodeContext = {
 			getImage: (id) => getAssetImage(id),
-			getBrush: (item) => brushes.get(item)
+			getBrush: (item) => brushes.get(item),
+			getImageRaster: (item) => images.get(item, getAssetImage(item.assetId))
 		};
 		window.__liveryBrushes = brushes;
 		const tools = new ToolController(view);
@@ -35804,7 +36003,9 @@ function Editor({ onBack, onSave }) {
 		};
 		const sync = () => {
 			const s = useEditor.getState();
-			brushes.prune(new Set(s.project.items.map((i) => i.id)));
+			const ids = new Set(s.project.items.map((i) => i.id));
+			brushes.prune(ids);
+			images.prune(ids);
 			view.syncItems(s.project.items, s.selectedId, s.tool === "select");
 			view.stage.container().style.cursor = s.tool === "select" ? "" : "crosshair";
 		};

@@ -102,3 +102,28 @@ export async function dragTexture(page: PwPage, from: [number, number], to: [num
 }
 
 export const items = (page: PwPage) => page.evaluate(() => window.__livery.getState().project.items);
+
+/** Screen pixels [r,g,b] of a texture rectangle (sampled every `step` texture px). */
+export async function screenSamples(page: PwPage, x0: number, y0: number, x1: number, y1: number, step = 4): Promise<number[][]> {
+  const a = await textureToClient(page, x0, y0);
+  const b = await textureToClient(page, x1, y1);
+  const clip = { x: Math.floor(a.x), y: Math.floor(a.y), width: Math.max(1, Math.ceil(b.x - a.x)), height: Math.max(1, Math.ceil(b.y - a.y)) };
+  const png = PNG.sync.read(await page.screenshot({ clip }));
+  const out: number[][] = [];
+  const s = Math.max(1, Math.round((step * png.width) / Math.max(1, x1 - x0)));
+  for (let y = 0; y < png.height; y += s) for (let x = 0; x < png.width; x += s) {
+    const i = (y * png.width + x) * 4;
+    out.push([png.data[i], png.data[i + 1], png.data[i + 2]]);
+  }
+  return out;
+}
+
+/** Presses the mouse at one texture point and moves to another without releasing. */
+export async function dragHold(page: PwPage, from: [number, number], to: [number, number]): Promise<void> {
+  const a = await textureToClient(page, from[0], from[1]);
+  const b = await textureToClient(page, to[0], to[1]);
+  await page.mouse.move(a.x, a.y);
+  await page.mouse.down();
+  await page.mouse.move(b.x, b.y, { steps: 8 });
+  await page.waitForTimeout(150);
+}

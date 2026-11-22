@@ -90,7 +90,7 @@ export function PropertiesPanel({ children }: { children?: React.ReactNode }): R
         <p className="hint small">
           {tool === 'brush'
             ? 'Painting adds to the selected brush item, or starts a new one.'
-            : 'The eraser removes paint from the selected brush item only.'}
+            : 'The eraser works on the selected brush paint or image.'}
         </p>
       </div>
     );

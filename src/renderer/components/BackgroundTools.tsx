@@ -60,8 +60,10 @@ export function BackgroundTools({ item }: { item: ImageItem }): React.JSX.Elemen
         </button>
         <button
           type="button"
-          disabled={!!busy || !item.originalAssetId}
-          onClick={() => useEditor.getState().updateItem(item.id, { assetId: item.originalAssetId!, originalAssetId: undefined } as Partial<ImageItem>)}
+          disabled={!!busy || (!item.originalAssetId && !item.erase?.length)}
+          onClick={() =>
+            useEditor.getState().updateItem(item.id, { assetId: item.originalAssetId ?? item.assetId, originalAssetId: undefined, erase: undefined } as Partial<ImageItem>)
+          }
         >
           Restore original
         </button>

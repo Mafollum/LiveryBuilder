@@ -55,6 +55,8 @@ export class CanvasView {
   private resizeObserver: ResizeObserver;
   private ready = false;
   private itemNodes = new Map<string, Konva.Shape>();
+  /** An item being edited by a live stroke preview: kept hidden, with the preview right above it. */
+  private editing: { id: string | null; group: Konva.Group } | null = null;
   private lastItems: Item[] = [];
   private selectMode = true;
   readonly transformer = new Konva.Transformer({
@@ -215,9 +217,39 @@ export class CanvasView {
         this.itemNodes.delete(id);
       }
     }
+    this.placeEditing();
     const sel = selectedId ? this.itemNodes.get(selectedId) : undefined;
     this.transformer.nodes(sel && selectMode && sel.visible() ? [sel] : []);
     this.stage.batchDraw();
+  }
+
+  /** Starts showing a live preview group in place of an item (or above everything for a new item). */
+  beginEditing(id: string | null, group: Konva.Group): void {
+    this.editing = { id, group };
+    this.items.add(group);
+    this.placeEditing();
+    this.items.batchDraw();
+  }
+
+  endEditing(): void {
+    const e = this.editing;
+    this.editing = null;
+    if (!e) return;
+    e.group.destroy();
+    const item = e.id ? this.lastItems.find((i) => i.id === e.id) : undefined;
+    const node = e.id ? this.itemNodes.get(e.id) : undefined;
+    if (node && item) node.visible(item.visible);
+    this.items.batchDraw();
+  }
+
+  private placeEditing(): void {
+    const e = this.editing;
+    if (!e) return;
+    const node = e.id ? this.itemNodes.get(e.id) : undefined;
+    if (node) {
+      node.visible(false);
+      e.group.zIndex(Math.min(this.items.children.length - 1, node.zIndex() + 1));
+    } else e.group.moveToTop();
   }
 
   /** Shows the template's fixed elements that are switched on (in template order). */
@@ -234,6 +266,23 @@ export class CanvasView {
       if (node) updateItemNode(node, item, this.nodeContext);
     }
     this.stage.batchDraw();
+  }
+
+  itemNode(id: string): Konva.Shape | undefined {
+    return this.itemNodes.get(id);
+  }
+
+  /** The picture an item draws, in its own coordinates (used to preview erasing). */
+  itemPicture(item: Item): { image: CanvasImageSource; x: number; y: number; width: number; height: number } | null {
+    if (item.type === 'brush') {
+      const b = this.nodeContext.getBrush(item);
+      return b ? { image: b.canvas, x: b.x, y: b.y, width: b.canvas.width, height: b.canvas.height } : null;
+    }
+    if (item.type === 'image') {
+      const image = this.nodeContext.getImageRaster?.(item) ?? this.nodeContext.getImage(item.assetId);
+      return image ? { image, x: 0, y: 0, width: item.width, height: item.height } : null;
+    }
+    return null;
   }
 
   /** Centre of an item's drawn area in its own coordinates (the flip pivot). */
