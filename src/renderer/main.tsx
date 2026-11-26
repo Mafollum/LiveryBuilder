@@ -11,6 +11,11 @@ if (window.lmu.isTest) {
     clientToTexture: (x: number, y: number) => getCurrentView()!.clientToTexture(x, y),
     getView: () => getCurrentView()!.getView(),
     isCanvasReady: () => !!getCurrentView()?.isReady(),
+    /** size and scale of an item's node on screen (follows a resize while the handles move) */
+    nodeSize: (id: string) => {
+      const n = getCurrentView()?.itemNode(id);
+      return n ? { width: n.width(), height: n.height(), scaleX: n.scaleX(), scaleY: n.scaleY() } : null;
+    },
     brushCanvasSize: (id: string) => {
       const item = useEditor.getState().project.items.find((i) => i.id === id);
       const cache = (window as unknown as { __liveryBrushes?: { get(i: unknown): { canvas: HTMLCanvasElement } | null } }).__liveryBrushes;

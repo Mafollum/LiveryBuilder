@@ -98,6 +98,18 @@ export class CanvasView {
     this.outline.add(this.outlineShape);
     for (const l of [this.background, this.panels, this.items, this.fixed, this.veil, this.outline, this.ui]) this.stage.add(l);
     this.ui.add(this.transformer);
+    // presets get their new size while the handles move, so their pattern repeats instead of stretching
+    this.transformer.on('transform', () => {
+      const node = this.transformer.nodes()[0] as Konva.Shape | undefined;
+      if (!node || node.getAttr('itemKind') !== 'preset') return;
+      const sx = node.scaleX(), sy = node.scaleY();
+      node.setAttrs({
+        width: Math.max(4, node.width() * Math.abs(sx)),
+        height: Math.max(4, node.height() * Math.abs(sy)),
+        scaleX: Math.sign(sx) || 1,
+        scaleY: Math.sign(sy) || 1,
+      });
+    });
     this.transformer.on('transformend', () => {
       const node = this.transformer.nodes()[0] as Konva.Shape | undefined;
       if (node) this.callbacks.geometry(node.id(), this.geometryOf(node));
@@ -306,6 +318,12 @@ export class CanvasView {
       // bake the resize into the shape's size so outlines and corners don't stretch
       g.width = Math.max(1, item.width * Math.abs(g.scaleX));
       g.height = Math.max(1, item.height * Math.abs(g.scaleY));
+      g.scaleX = Math.sign(g.scaleX) || 1;
+      g.scaleY = Math.sign(g.scaleY) || 1;
+    } else if (item?.type === 'preset') {
+      // the node's size already follows the handles (see the transform handler)
+      g.width = Math.max(4, node.width() * Math.abs(g.scaleX));
+      g.height = Math.max(4, node.height() * Math.abs(g.scaleY));
       g.scaleX = Math.sign(g.scaleX) || 1;
       g.scaleY = Math.sign(g.scaleY) || 1;
     }

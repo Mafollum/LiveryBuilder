@@ -38,9 +38,15 @@ You can still build a self-contained Windows zip with `npm run dist:win` (see De
    Spray, Chalk). For a selected image, **Remove plain background** clears a one-colour
    background (logos), **Remove background (automatic)** finds the subject of a photo, and
    **Restore original** undoes either.
-   The car's fixed parts from the template — number plates, class and car stickers, the
-   position display — are shown on top of your design under **On the car**. They're sent to
-   the game with your livery; switch any of them off there.
+   **Presets** opens a library of ready-made design pieces like those on real race cars:
+   racing stripes, colour bands, speed lines, waves, chevrons, sawtooth edges, swooshes,
+   sunbursts, shards, triangle mosaics, hexagons, colour/dot/line/chequered fades, a
+   chequered flag, digital camo and tiger stripes. Click one or drag it onto the car, then
+   recolour it and adjust its sliders. Stretching a piece repeats its pattern instead of
+   stretching it; stack several to make your own design.
+   Where the car's number boards and mandatory stickers go is shown on top of your design
+   under **On the car**, so you can design around them. The game adds those itself, so they
+   are not part of your livery.
 3. **Pick a Finish** for each item: Paint, Carbon, Special 1, Special 2 or Sticker.
    **Car colour** (bottom left) colours all the panels.
 4. Click **Send to game** (or press Ctrl+Enter). The program writes

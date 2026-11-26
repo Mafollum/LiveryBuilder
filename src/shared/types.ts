@@ -117,7 +117,20 @@ export interface BrushItem extends ItemBase {
   type: 'brush';
   strokes: BrushStroke[];
 }
-export type Item = ImageItem | ShapeItem | TextItem | BrushItem;
+/** A ready-made design piece (stripes, hexagons, fades…) drawn from its settings; see shared/presets.ts. */
+export interface PresetItem extends ItemBase {
+  type: 'preset';
+  /** catalogue id, e.g. "racing-stripes" */
+  preset: string;
+  /** the piece's box in texture px: stretching it repeats the pattern instead of scaling it */
+  width: number;
+  height: number;
+  /** one colour per slot of the piece */
+  colours: string[];
+  /** slider values and choices (option numbers), by setting key */
+  settings: Record<string, number>;
+}
+export type Item = ImageItem | ShapeItem | TextItem | BrushItem | PresetItem;
 
 /** items: bottom -> top. */
 export interface Project {

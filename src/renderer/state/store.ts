@@ -8,6 +8,7 @@ export function localCentre(item: Item): { x: number; y: number } {
     case 'shape':
       return item.shape === 'line' ? { x: item.width / 2, y: 0 } : { x: item.width / 2, y: item.height / 2 };
     case 'image':
+    case 'preset':
       return { x: item.width / 2, y: item.height / 2 };
     case 'text':
       return { x: (item.fontSize * item.text.length) / 3, y: item.fontSize / 2 };

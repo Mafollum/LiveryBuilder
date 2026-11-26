@@ -1,6 +1,8 @@
 import Konva from 'konva';
 import type { BrushItem, ImageItem, Item, ShapeItem } from '../../shared/types';
+import { presetColours, presetDef } from '../../shared/presets';
 import type { BrushImage } from './brush';
+import { drawPrims, PrimCache } from './presetDraw';
 
 export interface NodeContext {
   getImage(assetId: string): CanvasImageSource | undefined;
@@ -32,10 +34,34 @@ export function createItemNode(item: Item, ctx: NodeContext): Konva.Shape {
     case 'brush':
       node = new Konva.Image({ image: undefined });
       break;
+    case 'preset':
+      node = presetNode();
+      break;
   }
   node.setAttr('itemKind', kindOf(item));
   updateItemNode(node, item, ctx);
   return node;
+}
+
+/**
+ * A preset piece: drawn from its settings at the node's current width/height, so a resize that
+ * changes the size (not the scale) repeats the pattern. The whole box can be grabbed.
+ */
+function presetNode(): Konva.Shape {
+  const cache = new PrimCache();
+  return new Konva.Shape({
+    sceneFunc: (ctx, shape) => {
+      const w = shape.width(), h = shape.height();
+      const prims = cache.get(shape.getAttr('presetId'), w, h, shape.getAttr('presetSettings'));
+      drawPrims((ctx as unknown as { _context: CanvasRenderingContext2D })._context, prims, shape.getAttr('presetColours'), w, h);
+    },
+    hitFunc: (ctx, shape) => {
+      ctx.beginPath();
+      ctx.rect(0, 0, shape.width(), shape.height());
+      ctx.closePath();
+      ctx.fillShape(shape);
+    },
+  });
 }
 
 function applyShape(node: Konva.Shape, item: ShapeItem): void {
@@ -94,6 +120,17 @@ export function updateItemNode(node: Konva.Node, item: Item, ctx: NodeContext): 
         lineHeight: 1,
       });
       break;
+    case 'preset': {
+      const def = presetDef(item.preset);
+      shape.setAttrs({
+        width: item.width,
+        height: item.height,
+        presetId: item.preset,
+        presetSettings: item.settings,
+        presetColours: def ? presetColours(def, item.colours) : item.colours,
+      });
+      break;
+    }
     case 'brush': {
       // the node covers only the painted area, in the item's own coordinates
       const b = ctx.getBrush(item);

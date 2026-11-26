@@ -1,4 +1,5 @@
-import type { BrushItem, ImageItem, Item, ShapeItem, TextItem } from '../../shared/types';
+import type { BrushItem, ImageItem, Item, PresetItem, ShapeItem, TextItem } from '../../shared/types';
+import { presetDefaults, type PresetDef } from '../../shared/presets';
 import { defaultFinishFor } from '../../shared/finish';
 import { useEditor, newId } from './store';
 
@@ -64,4 +65,18 @@ export function newImageItem(assetId: string, name: string, w: number, h: number
 
 export function newBrushItem(): BrushItem {
   return { ...base('brush', nextName('Brush'), 0, 0), type: 'brush', strokes: [] };
+}
+
+/** A preset piece centred on `centre`, sized for a template `textureWidth` px wide. */
+export function newPresetItem(def: PresetDef, centre: { x: number; y: number }, textureWidth: number): PresetItem {
+  const d = presetDefaults(def, textureWidth);
+  return {
+    ...base('preset', nextName(def.name), Math.round(centre.x - d.width / 2), Math.round(centre.y - d.height / 2)),
+    type: 'preset',
+    preset: def.id,
+    width: d.width,
+    height: d.height,
+    colours: d.colours,
+    settings: d.settings,
+  };
 }

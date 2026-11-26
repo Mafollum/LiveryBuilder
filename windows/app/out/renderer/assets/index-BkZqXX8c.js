@@ -12242,7 +12242,8 @@ function localCentre(item) {
 			x: item.width / 2,
 			y: item.height / 2
 		};
-		case "image": return {
+		case "image":
+		case "preset": return {
 			x: item.width / 2,
 			y: item.height / 2
 		};
@@ -29851,6 +29852,1225 @@ function makePanelCanvas(panel, colour, mask = makePanelMask(panel)) {
 function makeVeilCanvas(panel) {
 	return canvasFromMask(panel, false, VEIL_RGBA);
 }
+// src/shared/presetDesigns.ts
+/** Upper bound on repeated elements in one piece (keeps huge boxes with tiny cells drawable). */
+var MAX_ELEMENTS = 15e3;
+/** Signed area (positive = clockwise on screen, where y points down). */
+function polyArea(p) {
+	let a = 0;
+	for (let i = 0; i < p.length; i += 2) {
+		const j = (i + 2) % p.length;
+		a += p[i] * p[j + 1] - p[j] * p[i + 1];
+	}
+	return a / 2;
+}
+function oriented(p, positive = true) {
+	if (polyArea(p) >= 0 === positive) return p;
+	const out = [];
+	for (let i = p.length - 2; i >= 0; i -= 2) out.push(p[i], p[i + 1]);
+	return out;
+}
+var rect = (x, y, w, h) => [
+	x,
+	y,
+	x + w,
+	y,
+	x + w,
+	y + h,
+	x,
+	y + h
+];
+/** A polygon clipped by a convex polygon (Sutherland-Hodgman); empty when nothing is left. */
+function clipConvex(subject, clip) {
+	const c = oriented(clip, true);
+	let out = subject;
+	for (let i = 0; i < c.length && out.length >= 6; i += 2) {
+		const ax = c[i], ay = c[i + 1];
+		const bx = c[(i + 2) % c.length], by = c[(i + 3) % c.length];
+		const side = (x, y) => (bx - ax) * (y - ay) - (by - ay) * (x - ax);
+		const input = out;
+		out = [];
+		for (let k = 0; k < input.length; k += 2) {
+			const px = input[k], py = input[k + 1];
+			const qx = input[(k + 2) % input.length], qy = input[(k + 3) % input.length];
+			const dp = side(px, py), dq = side(qx, qy);
+			if (dp >= 0) out.push(px, py);
+			if (dp >= 0 !== dq >= 0) {
+				const t = dp / (dp - dq);
+				out.push(px + t * (qx - px), py + t * (qy - py));
+			}
+		}
+	}
+	return out.length >= 6 ? out : [];
+}
+var clamp01 = (v) => Math.min(1, Math.max(0, v));
+var smooth = (t) => t * t * (3 - 2 * t);
+/** Grid cell size so a box never holds more than `max` cells. */
+var capCell = (cell, w, h, max = MAX_ELEMENTS) => Math.max(cell, Math.sqrt(w * h / max), 1);
+function hash(...vals) {
+	let h = 2166136261;
+	for (const v of vals) {
+		h = Math.imul(h ^ (v | 0), 16777619);
+		h ^= h >>> 15;
+		h = Math.imul(h, 2246822519);
+		h ^= h >>> 13;
+	}
+	return h >>> 0;
+}
+function rng(seed) {
+	let a = seed >>> 0;
+	return () => {
+		a = a + 1831565813 >>> 0;
+		let t = a;
+		t = Math.imul(t ^ t >>> 15, t | 1);
+		t ^= t + Math.imul(t ^ t >>> 7, t | 61);
+		return ((t ^ t >>> 14) >>> 0) / 4294967296;
+	};
+}
+var unit = (...vals) => hash(...vals) / 4294967296;
+/** Smooth 2D value noise in 0..1 on an integer lattice. */
+function valueNoise(x, y, seed) {
+	const xi = Math.floor(x), yi = Math.floor(y);
+	const fx = smooth(x - xi), fy = smooth(y - yi);
+	const a = unit(seed, xi, yi), b = unit(seed, xi + 1, yi), c = unit(seed, xi, yi + 1), d = unit(seed, xi + 1, yi + 1);
+	return (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy;
+}
+function noise1(seed, k, x) {
+	const xi = Math.floor(x);
+	const f = smooth(x - xi);
+	return unit(seed, k, xi) * (1 - f) + unit(seed, k, xi + 1) * f;
+}
+var poly = (pts, paint, extra = {}) => ({
+	kind: "poly",
+	pts: oriented(pts, true),
+	...extra.holes ? { holes: extra.holes.map((h) => oriented(h, false)) } : {},
+	...extra.seal ? { seal: true } : {},
+	...paint
+});
+/** Flat-topped hexagon. */
+function hexagon(cx, cy, r) {
+	const out = [];
+	for (let k = 0; k < 6; k++) out.push(cx + r * Math.cos(k * Math.PI / 3), cy + r * Math.sin(k * Math.PI / 3));
+	return out;
+}
+/** Parallel stripes with optional pinstripes; the whole set ends square, slanted or pointed. */
+var stripes = (w, h, s) => {
+	const n = s.count;
+	const gapF = s.gap / 100;
+	let pin = s.pin, pinGap = s.pinGap;
+	let block = pin > 0 ? pin + pinGap : 0;
+	let stripe = (h - 2 * n * block) / (n + (n - 1) * gapF);
+	if (stripe < 1) {
+		pin = 0;
+		pinGap = 0;
+		block = 0;
+		stripe = h / (n + (n - 1) * gapF);
+	}
+	let env = rect(0, 0, w, h);
+	if (s.ends === 1) {
+		const sl = Math.min(h * .6, w * .3);
+		env = [
+			sl,
+			0,
+			w,
+			0,
+			w - sl,
+			h,
+			0,
+			h
+		];
+	} else if (s.ends === 2) {
+		const tip = Math.min(h * .5, w * .4);
+		env = [
+			0,
+			0,
+			w - tip,
+			0,
+			w,
+			h / 2,
+			w - tip,
+			h,
+			0,
+			h
+		];
+	}
+	const out = [];
+	const add = (y, t, c) => {
+		const p = clipConvex(rect(-1, y, w + 2, t), env);
+		if (p.length) out.push(poly(p, { c }));
+	};
+	let y = 0;
+	for (let i = 0; i < n; i++) {
+		if (block) {
+			add(y, pin, 1);
+			y += block;
+		}
+		add(y, stripe, 0);
+		y += stripe;
+		if (block) {
+			y += pinGap;
+			add(y, pin, 1);
+			y += pin;
+		}
+		y += gapF * stripe;
+	}
+	return out;
+};
+/** Two or three touching bands in different colours with slanted ends. */
+var bands = (w, h, s) => {
+	const n = s.count;
+	const g = Math.min(s.gap, h / (n * 2));
+	const bh = Math.max(1, (h - (n - 1) * g) / n);
+	const off = Math.min(w * .45, h * Math.tan(s.slant * Math.PI / 180));
+	const env = [
+		off,
+		0,
+		w,
+		0,
+		w - off,
+		h,
+		0,
+		h
+	];
+	const out = [];
+	for (let i = 0; i < n; i++) {
+		const p = clipConvex(rect(-1, i * (bh + g), w + 2, bh), env);
+		if (p.length) out.push(poly(p, { c: i }));
+	}
+	return out;
+};
+/** Lines of different lengths, flush at the right, with pointed tails to the left. */
+var speedlines = (w, h, s) => {
+	const n = s.count;
+	const pitch = h / n;
+	const t = Math.min(s.thick, pitch);
+	const out = [];
+	for (let i = 0; i < n; i++) {
+		const r = rng(hash(s.seed, i, 1));
+		const len = w * (1 - s.vary / 100 * .85 * r());
+		const x0 = w - len;
+		const yc = (i + .5) * pitch;
+		const tail = len * (s.taper / 100) * .95;
+		const pts = tail > 0 ? [
+			x0,
+			yc,
+			x0 + tail,
+			yc - t / 2,
+			w,
+			yc - t / 2,
+			w,
+			yc + t / 2,
+			x0 + tail,
+			yc + t / 2
+		] : rect(x0, yc - t / 2, len, t);
+		out.push(poly(pts, { c: 0 }));
+	}
+	return out;
+};
+/** Parallel sine waves; every second line can have its own colour. */
+var waves = (w, h, s) => {
+	const n = s.count;
+	const t = Math.min(s.thick, h / n);
+	const pMin = t * 1.8;
+	const aMax = Math.max(0, (h - t - (n - 1) * pMin) / 2);
+	const a = s.height / 100 * aMax;
+	const pitch = n > 1 ? (h - t - 2 * a) / (n - 1) : 0;
+	const y0 = n > 1 ? a + t / 2 : h / 2;
+	const L = s.length;
+	const steps = Math.min(2e3, Math.max(8, Math.ceil((w + 2 * t) / L * 32)));
+	const out = [];
+	for (let i = 0; i < n; i++) {
+		const yc = y0 + i * pitch;
+		const upper = [];
+		const lower = [];
+		for (let k = 0; k <= steps; k++) {
+			const x = -t + (w + 2 * t) * k / steps;
+			const ph = 2 * Math.PI * x / L;
+			const y = yc + a * Math.sin(ph);
+			const d = a * 2 * Math.PI / L * Math.cos(ph);
+			const len = Math.hypot(d, 1);
+			const nx = -d / len, ny = 1 / len;
+			upper.push(x - nx * t / 2, y - ny * t / 2);
+			lower.push(x + nx * t / 2, y + ny * t / 2);
+		}
+		const pts = [...upper];
+		for (let k = lower.length - 2; k >= 0; k -= 2) pts.push(lower[k], lower[k + 1]);
+		out.push(poly(pts, { c: i % 2 }));
+	}
+	return out;
+};
+/** A row of chevrons pointing right; the fade makes the trailing ones see-through. */
+var chevrons = (w, h, s) => {
+	const n = s.count;
+	const thick = s.thick / 100;
+	const d = Math.min(s.point / 100 * h * .9, w * .6);
+	const p = (w - d) / (n - 1 + thick);
+	const t = thick * p;
+	const out = [];
+	for (let i = 0; i < n; i++) {
+		const x = i * p;
+		const alpha = n > 1 ? 1 - s.fade / 100 * .9 * (1 - i / (n - 1)) : 1;
+		out.push(poly([
+			x,
+			0,
+			x + t,
+			0,
+			x + t + d,
+			h / 2,
+			x + t,
+			h,
+			x,
+			h,
+			x + d,
+			h / 2
+		], {
+			c: 0,
+			...alpha < 1 ? { alpha } : {}
+		}));
+	}
+	return out;
+};
+/** A solid band whose top edge is cut into teeth of a fixed width. */
+var sawtooth = (w, h, s) => {
+	const tw = Math.max(s.tooth, w / 2e3);
+	const valley = h * s.depth / 100;
+	const n = Math.ceil(w / tw);
+	const pts = [0, valley];
+	for (let k = 0; k < n; k++) {
+		const x0 = k * tw;
+		if (s.style === 1) pts.push(x0 + tw, 0, x0 + tw, valley);
+		else if (s.style === 2) pts.push(x0, 0, x0 + tw / 2, 0, x0 + tw / 2, valley, x0 + tw, valley);
+		else pts.push(x0 + tw / 2, 0, x0 + tw, valley);
+	}
+	pts.push(n * tw, h, 0, h);
+	return [poly(pts, { c: 0 })];
+};
+/** A curved blade, thin at both ends, with an optional thin accent line underneath. */
+var swoosh = (w, h, s) => {
+	const acc = s.accent > 0 ? s.accentGap + s.accent : 0;
+	const room = Math.max(1, h - acc);
+	const T = s.thick / 100 * room;
+	const curve = s.curve / 100;
+	const N = 96;
+	const yAt = (t) => {
+		if (s.shape === 1) return room / 2 + curve * Math.max(0, room - T) * Math.cos(Math.PI * t) / 2;
+		const yEnd = room - T / 2;
+		return yEnd - curve * Math.max(0, yEnd - T / 2) * Math.sin(Math.PI * t);
+	};
+	const half = (t) => T / 2 * Math.pow(Math.max(0, Math.sin(Math.PI * Math.pow(t, 1.4))), .8);
+	const blade = [[], []];
+	const line = [[], []];
+	for (let i = 0; i < N; i++) {
+		const t = i / 95;
+		const x = w * t, y = yAt(t);
+		const e = .001;
+		const slope = (yAt(Math.min(1, t + e)) - yAt(Math.max(0, t - e))) / (w * (Math.min(1, t + e) - Math.max(0, t - e)));
+		const len = Math.hypot(slope, 1);
+		const nx = -slope / len, ny = 1 / len;
+		const hw = half(t);
+		blade[0].push(x - nx * hw, y - ny * hw);
+		blade[1].push(x + nx * hw, y + ny * hw);
+		if (acc) {
+			const q = Math.min(1, 3 * Math.sin(Math.PI * t));
+			const inner = hw + s.accentGap * q;
+			const outer = inner + s.accent * q;
+			line[0].push(x + nx * inner, y + ny * inner);
+			line[1].push(x + nx * outer, y + ny * outer);
+		}
+	}
+	const join = ([a, b]) => {
+		const pts = [...a];
+		for (let k = b.length - 2; k >= 0; k -= 2) pts.push(b[k], b[k + 1]);
+		return pts;
+	};
+	const out = [poly(join(blade), { c: 0 })];
+	if (acc) out.push(poly(join(line), { c: 1 }));
+	return out;
+};
+/** Rays spread over the visible part of a circle around the left edge, the middle or the bottom-left corner. */
+var sunburst = (w, h, s) => {
+	const n = s.rays;
+	const R = Math.hypot(w, h) * 1.2;
+	const [cx, cy, start, span] = s.centre === 1 ? [
+		w / 2,
+		h / 2,
+		0,
+		2 * Math.PI
+	] : s.centre === 2 ? [
+		0,
+		h,
+		-Math.PI / 2,
+		Math.PI / 2
+	] : [
+		0,
+		h / 2,
+		-Math.PI / 2,
+		Math.PI
+	];
+	const r0 = s.inner / 100 * Math.min(w, h) * .5;
+	const step = span / n;
+	const half = step * s.width / 200;
+	const box = rect(0, 0, w, h);
+	const out = [];
+	for (let i = 0; i < n; i++) {
+		const a = start + (i + .5) * step;
+		const p = (r, ang) => [cx + r * Math.cos(ang), cy + r * Math.sin(ang)];
+		const c = clipConvex(oriented(r0 > 0 ? [
+			...p(r0, a - half),
+			...p(R, a - half),
+			...p(R, a + half),
+			...p(r0, a + half)
+		] : [
+			cx,
+			cy,
+			...p(R, a - half),
+			...p(R, a + half)
+		]), box);
+		if (c.length) out.push(poly(c, { c: 0 }));
+	}
+	return out;
+};
+/** Splinters pointing along the piece, thinning out towards the right. */
+var shards = (w, h, s) => {
+	const size = s.size;
+	const cell = capCell(size * .5, w, h, 4e3);
+	const nx = Math.ceil(w / cell), ny = Math.ceil(h / cell);
+	const out = [];
+	for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+		const r = rng(hash(s.seed, i, j, 2));
+		const v = Array.from({ length: 10 }, r);
+		const cx = (i + v[0]) * cell, cy = (j + v[1]) * cell;
+		const f = 1 - s.fade / 100 * clamp01(cx / w);
+		if (v[2] > s.density / 100 * Math.sqrt(f)) continue;
+		const L = size * (.6 + .9 * v[3]) * (.35 + .65 * f);
+		const W = L * (.14 + .26 * v[4]);
+		const a = (v[5] - .5) * .9;
+		const local = [
+			L / 2,
+			0,
+			-L * (.15 + .25 * v[6]),
+			-W / 2,
+			-L / 2,
+			(v[7] - .5) * W * .6,
+			-L * (.05 + .3 * v[8]),
+			W / 2
+		];
+		const pts = [];
+		const ca = Math.cos(a), sa = Math.sin(a);
+		for (let k = 0; k < local.length; k += 2) pts.push(cx + local[k] * ca - local[k + 1] * sa, cy + local[k] * sa + local[k + 1] * ca);
+		out.push(poly(pts, { c: v[9] < s.mix / 100 ? 1 : 0 }));
+	}
+	return out;
+};
+/** Jittered triangles shading from the first colour (left) to the second (right). */
+var mosaic = (w, h, s) => {
+	const cell = capCell(s.cell, w, h, MAX_ELEMENTS / 2);
+	const nx = Math.ceil(w / cell), ny = Math.ceil(h / cell);
+	const vertex = (i, j) => {
+		const r = rng(hash(s.seed, i, j, 7));
+		const jx = (r() - .5) * .7 * cell, jy = (r() - .5) * .7 * cell;
+		return [i * cell + (i === 0 ? 0 : jx), j * cell + (j === 0 ? 0 : jy)];
+	};
+	const variety = s.variety / 100;
+	const out = [];
+	for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+		const a = vertex(i, j), b = vertex(i + 1, j), c = vertex(i, j + 1), d = vertex(i + 1, j + 1);
+		(hash(s.seed, i, j, 3) & 1 ? [[
+			a,
+			b,
+			d
+		], [
+			a,
+			d,
+			c
+		]] : [[
+			a,
+			b,
+			c
+		], [
+			b,
+			d,
+			c
+		]]).forEach((tri, k) => {
+			const r = rng(hash(s.seed, i, j, 4 + k));
+			const gx = (tri[0][0] + tri[1][0] + tri[2][0]) / 3;
+			const mix = clamp01((1 - variety) * (gx / w) + variety * r());
+			if (r() < s.fade / 100 * clamp01(gx / w)) return;
+			out.push(poly(tri.flat(), {
+				c: 0,
+				c2: 1,
+				mix
+			}, { seal: true }));
+		});
+	}
+	return out;
+};
+/** Flat-topped hexagons (filled, or just the lines between them) that shrink/thin towards the right. */
+var hex = (w, h, s) => {
+	const R = Math.max(s.size / 2, Math.sqrt(w * h / (2.6 * MAX_ELEMENTS)), 1);
+	const colStep = 1.5 * R, rowStep = Math.sqrt(3) * R;
+	const apFull = rowStep / 2;
+	const g = Math.min(s.gap, apFull * 1.9);
+	const fade = s.fade / 100;
+	const out = [];
+	const cols = Math.ceil(w / colStep) + 1;
+	const rows = Math.ceil(h / rowStep) + 1;
+	for (let c = 0; c <= cols; c++) for (let r = -1; r <= rows; r++) {
+		const cx = c * colStep;
+		const cy = r * rowStep + (c % 2 ? rowStep / 2 : 0);
+		const f = 1 - fade * clamp01(cx / w);
+		if (s.style === 1) {
+			const th = g / 2 * f;
+			if (th < .25) continue;
+			out.push(poly(hexagon(cx, cy, R), { c: 0 }, { holes: [hexagon(cx, cy, (apFull - th) * 2 / Math.sqrt(3))] }));
+		} else {
+			const ap = (apFull - g / 2) * f;
+			if (ap < .5) continue;
+			out.push(poly(hexagon(cx, cy, ap * 2 / Math.sqrt(3)), { c: 0 }));
+		}
+	}
+	return out;
+};
+var fade$1 = (w, _h, s) => {
+	let x0 = Math.min(s.start, s.end) / 100 * w;
+	let x1 = Math.max(s.start, s.end) / 100 * w;
+	if (x1 - x0 < 1) {
+		x0 = Math.max(0, x0 - .5);
+		x1 = x0 + 1;
+	}
+	return [{
+		kind: "fade",
+		x0,
+		x1,
+		c: 0,
+		c2: s.ends === 1 ? 1 : null
+	}];
+};
+/** Halftone dots that get smaller towards the right. */
+var dots = (w, h, s) => {
+	const sp = capCell(s.spacing, w, h);
+	const maxD = sp * s.dot / 100;
+	const start = s.start / 100;
+	const out = [];
+	const rows = Math.ceil(h / sp);
+	for (let j = 0; j <= rows; j++) {
+		const cy = (j + .5) * sp;
+		const shift = s.grid === 0 && j % 2 ? sp / 2 : 0;
+		for (let i = -1; i <= Math.ceil(w / sp); i++) {
+			const cx = (i + .5) * sp + shift;
+			if (cx < -sp / 2 || cx > w + sp / 2) continue;
+			const d = maxD * (1 - clamp01((cx / w - start) / Math.max(1e-6, 1 - start)));
+			if (d < .5) continue;
+			out.push(s.shape === 1 ? poly(rect(cx - d / 2, cy - d / 2, d, d), { c: 0 }) : {
+				kind: "circle",
+				x: cx,
+				y: cy,
+				r: d / 2,
+				c: 0
+			});
+		}
+	}
+	return out;
+};
+/** Evenly spaced (optionally slanted) bars that get thinner towards the right. */
+var linefade = (w, h, s) => {
+	const sp = Math.max(s.spacing, w / 4e3, 1);
+	const off = h * Math.tan(s.slant * Math.PI / 180);
+	const start = s.start / 100;
+	const box = rect(0, 0, w, h);
+	const out = [];
+	const k0 = Math.floor(-Math.abs(off) / sp) - 1;
+	const k1 = Math.ceil((w + Math.abs(off)) / sp) + 1;
+	for (let k = k0; k <= k1; k++) {
+		const xc = k * sp;
+		const u = clamp01((xc / w - start) / Math.max(1e-6, 1 - start));
+		const bw = sp * (s.thick / 100) * (1 - u);
+		if (bw < .5) continue;
+		const c = clipConvex([
+			xc + off / 2 - bw / 2,
+			0,
+			xc + off / 2 + bw / 2,
+			0,
+			xc - off / 2 + bw / 2,
+			h,
+			xc - off / 2 - bw / 2,
+			h
+		], box);
+		if (c.length) out.push(poly(c, { c: 0 }));
+	}
+	return out;
+};
+/** Chequered squares in two colours (or one), optionally shrinking towards the right. */
+var checker = (w, h, s) => {
+	const sq = capCell(s.square, w, h);
+	const nx = Math.ceil(w / sq), ny = Math.ceil(h / sq);
+	const fd = s.fade / 100;
+	const both = s.squares === 0;
+	const out = [];
+	if (both && fd === 0) {
+		out.push(poly(rect(0, 0, w, h), { c: 1 }));
+		for (let j = 0; j < ny; j++) for (let i = j % 2; i < nx; i += 2) out.push(poly(rect(i * sq, j * sq, sq, sq), { c: 0 }));
+		return out;
+	}
+	for (const colour of both ? [0, 1] : [0]) for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+		if ((i + j) % 2 !== colour) continue;
+		const d = sq * (1 - fd * clamp01((i + .5) * sq / w));
+		if (d < .5) continue;
+		const o = (sq - d) / 2;
+		out.push(poly(rect(i * sq + o, j * sq + o, d, d), { c: colour }));
+	}
+	return out;
+};
+/** Pixel camouflage: three nested colour areas from smooth noise. */
+var camo = (w, h, s) => {
+	const px = capCell(s.pixel, w, h);
+	const nx = Math.ceil(w / px), ny = Math.ceil(h / px);
+	const blob = s.blob;
+	const fd = s.fade / 100;
+	const noise = (i, j) => .55 * valueNoise(i / blob, j / blob, s.seed) + .35 * valueNoise(i / (blob * .4), j / (blob * .4), s.seed + 101) + .12 * (unit(s.seed, i, j, 9) - .5);
+	const present = (i, j) => fd === 0 || unit(s.seed, i, j, 5) >= fd * clamp01((i + .5) * px / w);
+	const levels = [
+		0,
+		.38,
+		.515
+	];
+	const values = new Array(nx * ny);
+	for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) values[j * nx + i] = present(i, j) ? noise(i, j) : -1;
+	const out = [];
+	levels.forEach((level, c) => {
+		if (c === 0 && fd === 0) {
+			out.push(poly(rect(0, 0, w, h), { c: 0 }));
+			return;
+		}
+		for (let j = 0; j < ny; j++) {
+			let run = -1;
+			for (let i = 0; i <= nx; i++) {
+				const on = i < nx && values[j * nx + i] >= level;
+				if (on && run < 0) run = i;
+				if (!on && run >= 0) {
+					out.push(poly(rect(run * px, j * px, (i - run) * px, px), { c }));
+					run = -1;
+				}
+			}
+		}
+	});
+	return out;
+};
+/** Organic wedges reaching in from the top and bottom edges. */
+var tiger = (w, h, s) => {
+	const sp = Math.max(s.spacing, w / 2e3, 1);
+	const th = s.thick / 100;
+	const wob = s.wobble / 100;
+	const out = [];
+	const wedge = (k, branch, fromTop, len, x0, lean, base) => {
+		const N = 20;
+		const left = [];
+		const right = [];
+		for (let q = 0; q <= N; q++) {
+			const u = q / N;
+			const y = fromTop ? u * len : h - u * len;
+			const cx = x0 + lean * u + wob * sp * .7 * (noise1(s.seed + branch, k, u * 3) - .5);
+			const hw = base / 2 * Math.pow(1 - u, .7);
+			left.push(cx - hw, y);
+			right.push(cx + hw, y);
+		}
+		const pts = [...left];
+		for (let q = right.length - 2; q >= 0; q -= 2) pts.push(right[q], right[q + 1]);
+		out.push(poly(pts, { c: 0 }));
+	};
+	for (let k = -1; k <= Math.ceil(w / sp) + 1; k++) {
+		const r = rng(hash(s.seed, k, 11));
+		const v = Array.from({ length: 8 }, r);
+		const fromTop = v[0] < .5;
+		const x0 = (k + .5) * sp + (v[1] - .5) * sp * .5;
+		const base = sp * th * (.7 + .6 * v[2]);
+		wedge(k, 0, fromTop, h * (.55 + .7 * v[3]), x0, (v[4] - .5) * sp * .8, base);
+		if (v[5] < .4) wedge(k, 1, !fromTop, h * (.25 + .3 * v[6]), x0 + (v[7] - .5) * sp * .4, (v[4] - .5) * sp * .5, base * .75);
+	}
+	return out;
+};
+var DESIGNS = {
+	stripes,
+	bands,
+	speedlines,
+	waves,
+	chevrons,
+	sawtooth,
+	swoosh,
+	sunburst,
+	shards,
+	mosaic,
+	hex,
+	fade: fade$1,
+	dots,
+	linefade,
+	checker,
+	camo,
+	tiger
+};
+// src/shared/presets.ts
+/** Templates are 4096 px; sizes in px are scaled for smaller ones. */
+var PRESET_REFERENCE_SIZE = 4096;
+var num = (key, label, min, max, def, unit = "") => ({
+	key,
+	label,
+	type: "number",
+	min,
+	max,
+	default: def,
+	unit
+});
+var choice = (key, label, options, def = 0) => ({
+	key,
+	label,
+	type: "choice",
+	options,
+	default: def
+});
+var shuffle = {
+	key: "seed",
+	label: "Shuffle",
+	type: "shuffle",
+	default: 1
+};
+var fade = (def) => num("fade", "Fade", 0, 100, def, "%");
+var PRESET_GROUPS = [
+	"Stripes",
+	"Arrows & curves",
+	"Geometric",
+	"Fades",
+	"Patterns"
+];
+var PRESETS = [
+	{
+		id: "racing-stripes",
+		name: "Racing stripes",
+		group: "Stripes",
+		design: "stripes",
+		size: [2200, 420],
+		colours: [{
+			label: "Stripe colour",
+			default: "#d0202e"
+		}, {
+			label: "Pinstripe colour",
+			default: "#111111"
+		}],
+		settings: [
+			num("count", "Stripes", 1, 5, 2),
+			num("gap", "Gap between", 0, 100, 30, "%"),
+			num("pin", "Pinstripe width", 0, 80, 16, "px"),
+			num("pinGap", "Pinstripe gap", 0, 80, 14, "px"),
+			choice("ends", "Ends", [
+				"Square",
+				"Slanted",
+				"Pointed"
+			])
+		]
+	},
+	{
+		id: "colour-bands",
+		name: "Colour bands",
+		group: "Stripes",
+		design: "bands",
+		size: [2200, 330],
+		colours: [
+			{
+				label: "First band",
+				default: "#00a0e9"
+			},
+			{
+				label: "Second band",
+				default: "#1a2b6d"
+			},
+			{
+				label: "Third band",
+				default: "#e30613"
+			}
+		],
+		settings: [
+			num("count", "Bands", 2, 3, 3),
+			num("gap", "Gap between", 0, 100, 0, "px"),
+			num("slant", "Slant", 0, 60, 35, "°")
+		]
+	},
+	{
+		id: "speed-lines",
+		name: "Speed lines",
+		group: "Stripes",
+		design: "speedlines",
+		size: [1800, 380],
+		colours: [{
+			label: "Line colour",
+			default: "#1d6fe0"
+		}],
+		settings: [
+			num("count", "Lines", 2, 20, 7),
+			num("thick", "Thickness", 2, 120, 22, "px"),
+			num("taper", "Pointed tail", 0, 100, 80, "%"),
+			num("vary", "Length variety", 0, 100, 60, "%"),
+			shuffle
+		]
+	},
+	{
+		id: "wave-lines",
+		name: "Wave lines",
+		group: "Stripes",
+		design: "waves",
+		size: [2200, 420],
+		colours: [{
+			label: "Line colour",
+			default: "#1d6fe0"
+		}, {
+			label: "Every second line",
+			default: "#00b4d8"
+		}],
+		settings: [
+			num("count", "Lines", 1, 8, 3),
+			num("length", "Wave length", 100, 3e3, 800, "px"),
+			num("height", "Wave height", 0, 100, 60, "%"),
+			num("thick", "Thickness", 4, 200, 34, "px")
+		]
+	},
+	{
+		id: "chevrons",
+		name: "Chevrons",
+		group: "Arrows & curves",
+		design: "chevrons",
+		size: [1500, 520],
+		colours: [{
+			label: "Chevron colour",
+			default: "#ffc400"
+		}],
+		settings: [
+			num("count", "Chevrons", 1, 12, 4),
+			num("thick", "Thickness", 10, 90, 45, "%"),
+			num("point", "Point", 0, 100, 50, "%"),
+			fade(0)
+		]
+	},
+	{
+		id: "sawtooth",
+		name: "Sawtooth edge",
+		group: "Arrows & curves",
+		design: "sawtooth",
+		size: [2200, 300],
+		colours: [{
+			label: "Colour",
+			default: "#111111"
+		}],
+		settings: [
+			num("tooth", "Tooth width", 20, 800, 180, "px"),
+			num("depth", "Tooth depth", 5, 100, 55, "%"),
+			choice("style", "Teeth", [
+				"Zigzag",
+				"Saw",
+				"Blocks"
+			])
+		]
+	},
+	{
+		id: "swoosh",
+		name: "Swoosh",
+		group: "Arrows & curves",
+		design: "swoosh",
+		size: [2e3, 560],
+		colours: [{
+			label: "Swoosh colour",
+			default: "#e4002b"
+		}, {
+			label: "Accent colour",
+			default: "#111111"
+		}],
+		settings: [
+			num("curve", "Curve", 0, 100, 60, "%"),
+			num("thick", "Thickness", 10, 100, 45, "%"),
+			num("accent", "Accent width", 0, 80, 18, "px"),
+			num("accentGap", "Accent gap", 0, 80, 16, "px"),
+			choice("shape", "Shape", ["Arc", "S-curve"])
+		]
+	},
+	{
+		id: "sunburst",
+		name: "Sunburst",
+		group: "Arrows & curves",
+		design: "sunburst",
+		size: [1400, 1e3],
+		colours: [{
+			label: "Ray colour",
+			default: "#ffb000"
+		}],
+		settings: [
+			num("rays", "Rays", 4, 48, 18),
+			num("width", "Ray width", 10, 90, 50, "%"),
+			num("inner", "Centre gap", 0, 80, 8, "%"),
+			choice("centre", "Centre", [
+				"Left edge",
+				"Middle",
+				"Bottom left"
+			])
+		]
+	},
+	{
+		id: "shards",
+		name: "Shards",
+		group: "Geometric",
+		design: "shards",
+		size: [1800, 720],
+		colours: [{
+			label: "Shard colour",
+			default: "#e4002b"
+		}, {
+			label: "Second colour",
+			default: "#111111"
+		}],
+		settings: [
+			num("size", "Shard size", 40, 800, 260, "px"),
+			num("density", "Amount", 10, 100, 75, "%"),
+			fade(85),
+			num("mix", "Second colour amount", 0, 100, 30, "%"),
+			shuffle
+		]
+	},
+	{
+		id: "triangle-mosaic",
+		name: "Triangle mosaic",
+		group: "Geometric",
+		design: "mosaic",
+		size: [1600, 800],
+		colours: [{
+			label: "First colour",
+			default: "#1d3f8f"
+		}, {
+			label: "Second colour",
+			default: "#4fb3e8"
+		}],
+		settings: [
+			num("cell", "Triangle size", 40, 600, 190, "px"),
+			num("variety", "Variety", 0, 100, 60, "%"),
+			fade(0),
+			shuffle
+		]
+	},
+	{
+		id: "hexagon-fade",
+		name: "Hexagon fade",
+		group: "Geometric",
+		design: "hex",
+		size: [1600, 700],
+		colours: [{
+			label: "Hexagon colour",
+			default: "#111111"
+		}],
+		settings: [
+			num("size", "Hexagon size", 20, 400, 120, "px"),
+			num("gap", "Gap", 0, 100, 14, "px"),
+			fade(75),
+			choice("style", "Style", ["Filled", "Outline"])
+		]
+	},
+	{
+		id: "honeycomb",
+		name: "Honeycomb",
+		group: "Geometric",
+		design: "hex",
+		size: [1400, 700],
+		colours: [{
+			label: "Line colour",
+			default: "#111111"
+		}],
+		settings: [
+			num("size", "Hexagon size", 20, 400, 110, "px"),
+			num("gap", "Line width", 0, 100, 12, "px"),
+			fade(0),
+			choice("style", "Style", ["Filled", "Outline"], 1)
+		]
+	},
+	{
+		id: "colour-fade",
+		name: "Colour fade",
+		group: "Fades",
+		design: "fade",
+		size: [1600, 600],
+		colours: [{
+			label: "Colour",
+			default: "#1d6fe0"
+		}, {
+			label: "Second colour",
+			default: "#111111"
+		}],
+		settings: [
+			num("start", "Fade starts", 0, 100, 0, "%"),
+			num("end", "Fade ends", 0, 100, 100, "%"),
+			choice("ends", "Fades into", ["See-through", "Second colour"])
+		]
+	},
+	{
+		id: "dot-fade",
+		name: "Dot fade",
+		group: "Fades",
+		design: "dots",
+		size: [1600, 600],
+		colours: [{
+			label: "Dot colour",
+			default: "#111111"
+		}],
+		settings: [
+			num("spacing", "Dot spacing", 8, 300, 64, "px"),
+			num("dot", "Largest dot", 10, 150, 100, "%"),
+			num("start", "Fade starts", 0, 90, 0, "%"),
+			choice("grid", "Rows", ["Offset", "Straight"]),
+			choice("shape", "Dots", ["Round", "Square"])
+		]
+	},
+	{
+		id: "line-fade",
+		name: "Line fade",
+		group: "Fades",
+		design: "linefade",
+		size: [1600, 500],
+		colours: [{
+			label: "Line colour",
+			default: "#111111"
+		}],
+		settings: [
+			num("spacing", "Line spacing", 10, 400, 80, "px"),
+			num("thick", "Thickest line", 10, 100, 90, "%"),
+			num("slant", "Slant", -60, 60, 25, "°"),
+			num("start", "Fade starts", 0, 90, 0, "%")
+		]
+	},
+	{
+		id: "chequered-fade",
+		name: "Chequered fade",
+		group: "Fades",
+		design: "checker",
+		size: [1600, 500],
+		colours: [{
+			label: "Square colour",
+			default: "#111111"
+		}, {
+			label: "Other square colour",
+			default: "#ffffff"
+		}],
+		settings: [
+			num("square", "Square size", 10, 400, 90, "px"),
+			fade(85),
+			choice("squares", "Squares", ["Both colours", "First colour only"], 1)
+		]
+	},
+	{
+		id: "chequered-flag",
+		name: "Chequered flag",
+		group: "Patterns",
+		design: "checker",
+		size: [1400, 500],
+		colours: [{
+			label: "Square colour",
+			default: "#111111"
+		}, {
+			label: "Other square colour",
+			default: "#ffffff"
+		}],
+		settings: [
+			num("square", "Square size", 10, 400, 100, "px"),
+			fade(0),
+			choice("squares", "Squares", ["Both colours", "First colour only"])
+		]
+	},
+	{
+		id: "digital-camo",
+		name: "Digital camo",
+		group: "Patterns",
+		design: "camo",
+		size: [1400, 700],
+		colours: [
+			{
+				label: "Base colour",
+				default: "#2b2f33"
+			},
+			{
+				label: "Middle colour",
+				default: "#5d646b"
+			},
+			{
+				label: "Light colour",
+				default: "#9aa2a9"
+			}
+		],
+		settings: [
+			num("pixel", "Pixel size", 8, 200, 40, "px"),
+			num("blob", "Blob size", 2, 20, 5),
+			fade(0),
+			shuffle
+		]
+	},
+	{
+		id: "tiger-stripes",
+		name: "Tiger stripes",
+		group: "Patterns",
+		design: "tiger",
+		size: [1600, 620],
+		colours: [{
+			label: "Stripe colour",
+			default: "#111111"
+		}],
+		settings: [
+			num("spacing", "Spacing", 40, 800, 200, "px"),
+			num("thick", "Thickness", 10, 90, 40, "%"),
+			num("wobble", "Wobble", 0, 100, 50, "%"),
+			shuffle
+		]
+	}
+];
+function presetDef(id) {
+	return PRESETS.find((p) => p.id === id);
+}
+var HEX$1 = /^#[0-9a-f]{6}$/i;
+/** The piece's settings with missing or out-of-range values replaced (older or edited files stay drawable). */
+function presetSettings(def, raw) {
+	const out = {};
+	for (const s of def.settings) {
+		const v = raw?.[s.key];
+		const ok = typeof v === "number" && Number.isFinite(v);
+		if (s.type === "number") out[s.key] = ok ? Math.min(s.max, Math.max(s.min, v)) : s.default;
+		else if (s.type === "choice") out[s.key] = ok ? Math.min(s.options.length - 1, Math.max(0, Math.round(v))) : s.default;
+		else out[s.key] = ok ? Math.round(v) : s.default;
+	}
+	return out;
+}
+function presetColours(def, raw) {
+	return def.colours.map((c, i) => raw && HEX$1.test(raw[i] ?? "") ? raw[i] : c.default);
+}
+/** Default size and settings for a template `textureWidth` px wide (px values scale with the template). */
+function presetDefaults(def, textureWidth) {
+	const k = textureWidth / PRESET_REFERENCE_SIZE;
+	const settings = {};
+	for (const s of def.settings) settings[s.key] = s.type === "number" && s.unit === "px" ? Math.min(s.max, Math.max(s.min, Math.round(s.default * k))) : s.default;
+	return {
+		width: Math.round(def.size[0] * k),
+		height: Math.round(def.size[1] * k),
+		settings,
+		colours: def.colours.map((c) => c.default)
+	};
+}
+/**
+* What a piece draws inside its own box (0,0)-(width,height): polygons, circles and fades whose
+* colours are slot numbers. Sizes in px are absolute, so a stretched box repeats the pattern instead
+* of stretching it. Unknown pieces draw nothing.
+*/
+function presetPrims(presetId, width, height, rawSettings) {
+	const def = presetDef(presetId);
+	if (!def || !(width > 0) || !(height > 0)) return [];
+	return DESIGNS[def.design](width, height, presetSettings(def, rawSettings));
+}
+// src/renderer/canvas/presetDraw.ts
+function rgb(hex) {
+	const v = /^#[0-9a-f]{6}$/i.test(hex) ? parseInt(hex.slice(1), 16) : 0;
+	return [
+		v >> 16 & 255,
+		v >> 8 & 255,
+		v & 255
+	];
+}
+function colourOf(colours, p) {
+	const a = colours[p.c] ?? "#000000";
+	if (p.c2 === void 0 || p.mix === void 0) return a;
+	const x = rgb(a), y = rgb(colours[p.c2] ?? a);
+	const m = p.mix;
+	return `rgb(${x.map((v, i) => Math.round(v + (y[i] - v) * m)).join(",")})`;
+}
+function trace(ctx, p) {
+	if (p.kind === "circle") {
+		ctx.moveTo(p.x + p.r, p.y);
+		ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+		return;
+	}
+	if (p.kind !== "poly") return;
+	for (const ring of [p.pts, ...p.holes ?? []]) {
+		ctx.moveTo(ring[0], ring[1]);
+		for (let i = 2; i < ring.length; i += 2) ctx.lineTo(ring[i], ring[i + 1]);
+		ctx.closePath();
+	}
+}
+/**
+* Draws a piece's primitives inside its box (clipped to it). Neighbouring primitives of the same
+* colour go into one path, so tiled patterns show no hairlines between their parts.
+*/
+function drawPrims(ctx, prims, colours, w, h) {
+	ctx.save();
+	ctx.beginPath();
+	ctx.rect(0, 0, w, h);
+	ctx.clip();
+	const baseAlpha = ctx.globalAlpha;
+	const m = ctx.getTransform();
+	const seal = 1.2 / (Math.sqrt(Math.abs(m.a * m.d - m.b * m.c)) || 1);
+	let i = 0;
+	while (i < prims.length) {
+		const p = prims[i];
+		if (p.kind === "fade") {
+			const [r, g, b] = rgb(colours[p.c] ?? "#000000");
+			const grad = ctx.createLinearGradient(p.x0, 0, p.x1, 0);
+			grad.addColorStop(0, `rgba(${r},${g},${b},1)`);
+			if (p.c2 === null) grad.addColorStop(1, `rgba(${r},${g},${b},0)`);
+			else grad.addColorStop(1, `rgb(${rgb(colours[p.c2] ?? "#000000").join(",")})`);
+			ctx.globalAlpha = baseAlpha;
+			ctx.fillStyle = grad;
+			ctx.fillRect(0, 0, w, h);
+			i++;
+			continue;
+		}
+		const style = colourOf(colours, p);
+		const alpha = p.alpha ?? 1;
+		ctx.globalAlpha = baseAlpha * alpha;
+		ctx.fillStyle = style;
+		ctx.beginPath();
+		if (p.kind === "poly" && p.seal) {
+			trace(ctx, p);
+			ctx.fill();
+			ctx.strokeStyle = style;
+			ctx.lineWidth = seal;
+			ctx.lineJoin = "round";
+			ctx.stroke();
+			i++;
+			continue;
+		}
+		let j = i;
+		while (j < prims.length) {
+			const q = prims[j];
+			if (q.kind === "fade" || q.kind === "poly" && q.seal || (q.alpha ?? 1) !== alpha || colourOf(colours, q) !== style) break;
+			trace(ctx, q);
+			j++;
+		}
+		ctx.fill("nonzero");
+		i = j;
+	}
+	ctx.restore();
+}
+/** Remembers a piece's primitives until its size or settings change (colours don't affect them). */
+var PrimCache = class {
+	key = "";
+	prims = [];
+	get(presetId, w, h, settings) {
+		const key = `${presetId}|${w}|${h}|${JSON.stringify(settings)}`;
+		if (key !== this.key) {
+			this.key = key;
+			this.prims = presetPrims(presetId, w, h, settings);
+		}
+		return this.prims;
+	}
+};
+/** Draws a piece with its default look into a small preview canvas. */
+function drawPresetPreview(canvas, presetId, boxW, boxH, settings, colours, background) {
+	const ctx = canvas.getContext("2d");
+	ctx.setTransform(1, 0, 0, 1, 0, 0);
+	ctx.fillStyle = background;
+	ctx.fillRect(0, 0, canvas.width, canvas.height);
+	const pad = canvas.width * .06;
+	const s = Math.min((canvas.width - 2 * pad) / boxW, (canvas.height - 2 * pad) / boxH);
+	ctx.setTransform(s, 0, 0, s, (canvas.width - boxW * s) / 2, (canvas.height - boxH * s) / 2);
+	drawPrims(ctx, presetPrims(presetId, boxW, boxH, settings), colours, boxW, boxH);
+	ctx.setTransform(1, 0, 0, 1, 0, 0);
+}
 // src/renderer/canvas/nodes.ts
 /** Konva node type used for each item kind (shapes differ by shape). */
 function kindOf(item) {
@@ -29877,11 +31097,34 @@ function createItemNode(item, ctx) {
 		case "text":
 			node = new lib_default.Text();
 			break;
-		case "brush": node = new lib_default.Image({ image: void 0 });
+		case "brush":
+			node = new lib_default.Image({ image: void 0 });
+			break;
+		case "preset": node = presetNode();
 	}
 	node.setAttr("itemKind", kindOf(item));
 	updateItemNode(node, item, ctx);
 	return node;
+}
+/**
+* A preset piece: drawn from its settings at the node's current width/height, so a resize that
+* changes the size (not the scale) repeats the pattern. The whole box can be grabbed.
+*/
+function presetNode() {
+	const cache = new PrimCache();
+	return new lib_default.Shape({
+		sceneFunc: (ctx, shape) => {
+			const w = shape.width(), h = shape.height();
+			const prims = cache.get(shape.getAttr("presetId"), w, h, shape.getAttr("presetSettings"));
+			drawPrims(ctx._context, prims, shape.getAttr("presetColours"), w, h);
+		},
+		hitFunc: (ctx, shape) => {
+			ctx.beginPath();
+			ctx.rect(0, 0, shape.width(), shape.height());
+			ctx.closePath();
+			ctx.fillShape(shape);
+		}
+	});
 }
 function applyShape(node, item) {
 	const w = item.width;
@@ -29958,6 +31201,17 @@ function updateItemNode(node, item, ctx) {
 				lineHeight: 1
 			});
 			break;
+		case "preset": {
+			const def = presetDef(item.preset);
+			shape.setAttrs({
+				width: item.width,
+				height: item.height,
+				presetId: item.preset,
+				presetSettings: item.settings,
+				presetColours: def ? presetColours(def, item.colours) : item.colours
+			});
+			break;
+		}
 		case "brush": {
 			const b = ctx.getBrush(item);
 			if (b) shape.setAttrs({
@@ -30077,6 +31331,17 @@ var CanvasView = class {
 			this.ui
 		]) this.stage.add(l);
 		this.ui.add(this.transformer);
+		this.transformer.on("transform", () => {
+			const node = this.transformer.nodes()[0];
+			if (!node || node.getAttr("itemKind") !== "preset") return;
+			const sx = node.scaleX(), sy = node.scaleY();
+			node.setAttrs({
+				width: Math.max(4, node.width() * Math.abs(sx)),
+				height: Math.max(4, node.height() * Math.abs(sy)),
+				scaleX: Math.sign(sx) || 1,
+				scaleY: Math.sign(sy) || 1
+			});
+		});
 		this.transformer.on("transformend", () => {
 			const node = this.transformer.nodes()[0];
 			if (node) this.callbacks.geometry(node.id(), this.geometryOf(node));
@@ -30307,6 +31572,11 @@ var CanvasView = class {
 		if (item?.type === "shape") {
 			g.width = Math.max(1, item.width * Math.abs(g.scaleX));
 			g.height = Math.max(1, item.height * Math.abs(g.scaleY));
+			g.scaleX = Math.sign(g.scaleX) || 1;
+			g.scaleY = Math.sign(g.scaleY) || 1;
+		} else if (item?.type === "preset") {
+			g.width = Math.max(4, node.width() * Math.abs(g.scaleX));
+			g.height = Math.max(4, node.height() * Math.abs(g.scaleY));
 			g.scaleX = Math.sign(g.scaleX) || 1;
 			g.scaleY = Math.sign(g.scaleY) || 1;
 		}
@@ -30914,6 +32184,19 @@ function newBrushItem() {
 		...base("brush", nextName("Brush"), 0, 0),
 		type: "brush",
 		strokes: []
+	};
+}
+/** A preset piece centred on `centre`, sized for a template `textureWidth` px wide. */
+function newPresetItem(def, centre, textureWidth) {
+	const d = presetDefaults(def, textureWidth);
+	return {
+		...base("preset", nextName(def.name), Math.round(centre.x - d.width / 2), Math.round(centre.y - d.height / 2)),
+		type: "preset",
+		preset: def.id,
+		width: d.width,
+		height: d.height,
+		colours: d.colours,
+		settings: d.settings
 	};
 }
 // src/renderer/canvas/tools.ts
@@ -35129,6 +36412,79 @@ function Percent({ label, value, onChange }) {
 		]
 	});
 }
+var PRESET_HINT = "Drag the handles to stretch it: the pattern repeats instead of stretching. Flip or turn it to change its direction, and stack pieces to combine them.";
+/** Colours, sliders and choices of a preset piece. Sliders are one undo step per drag. */
+function PresetControls({ item }) {
+	const { updateItem, commitTransient } = useEditor.getState();
+	const def = presetDef(item.preset);
+	if (!def) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+		className: "hint small",
+		children: "This piece can't be changed in this version of the app."
+	});
+	const colours = presetColours(def, item.colours);
+	const settings = presetSettings(def, item.settings);
+	const setSetting = (key, v, transient = false) => updateItem(item.id, { settings: {
+		...settings,
+		[key]: v
+	} }, { transient });
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+		def.colours.map((slot, i) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ColourPicker, {
+			label: slot.label,
+			value: colours[i],
+			onChange: (c, t) => updateItem(item.id, { colours: colours.map((x, k) => k === i ? c : x) }, { transient: t }),
+			onCommit: commitTransient
+		}, slot.label)),
+		def.settings.map((s) => {
+			if (s.type === "choice") return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+				className: "field",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: s.label }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("select", {
+					"aria-label": s.label,
+					value: settings[s.key],
+					onChange: (e) => setSetting(s.key, Number(e.target.value)),
+					children: s.options.map((o, i) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+						value: i,
+						children: o
+					}, o))
+				})]
+			}, s.key);
+			if (s.type === "shuffle") return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+				className: "button-row",
+				children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+					type: "button",
+					onClick: () => setSetting(s.key, 1 + Math.floor(Math.random() * 999999)),
+					children: "Shuffle"
+				})
+			}, s.key);
+			const v = settings[s.key];
+			return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+				className: "field",
+				children: [
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: s.label }),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+						type: "range",
+						"aria-label": s.label,
+						min: s.min,
+						max: s.max,
+						step: 1,
+						value: v,
+						onChange: (e) => setSetting(s.key, Number(e.target.value), true),
+						onPointerUp: commitTransient,
+						onKeyUp: commitTransient,
+						onBlur: commitTransient
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+						className: "value",
+						children: [Math.round(v), s.unit === "%" || s.unit === "°" ? s.unit : ""]
+					})
+				]
+			}, s.key);
+		}),
+		/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+			className: "hint small",
+			children: PRESET_HINT
+		})
+	] });
+}
 function PropertiesPanel({ children }) {
 	const item = useEditor((s) => s.project.items.find((i) => i.id === s.selectedId) ?? null);
 	const brush = useEditor((s) => s.brush);
@@ -35299,6 +36655,7 @@ function PropertiesPanel({ children }) {
 				})
 			] }),
 			item.type === "image" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(BackgroundTools, { item }),
+			item.type === "preset" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PresetControls, { item }),
 			children,
 			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 				className: "field",
@@ -35812,6 +37169,70 @@ function Dialog({ title, message, buttons }) {
 		})
 	});
 }
+// src/renderer/components/PresetsPanel.tsx
+/** Drag-and-drop data type for a preset tile (the value is the preset id). */
+var PRESET_DRAG_TYPE = "application/x-livery-preset";
+var THUMB_W = 200;
+var THUMB_H = 112;
+/** light grey so both dark and bright pieces show */
+var THUMB_BACKGROUND = "#eceef1";
+/** A tile's picture: the piece with its default look. */
+function Thumb({ def }) {
+	const ref = (0, import_react.useRef)(null);
+	(0, import_react.useEffect)(() => {
+		const d = presetDefaults(def, 4096);
+		drawPresetPreview(ref.current, def.id, d.width, d.height, d.settings, d.colours, THUMB_BACKGROUND);
+	}, [def]);
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("canvas", {
+		ref,
+		width: THUMB_W,
+		height: THUMB_H,
+		"aria-hidden": true
+	});
+}
+/** The library of ready-made design pieces: click one to add it, or drag it onto the car. */
+function PresetsPanel({ onPlace, onClose }) {
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+		className: "presets-panel",
+		"aria-label": "Presets",
+		children: [
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "presets-head",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { children: "Presets" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+					type: "button",
+					className: "close",
+					"aria-label": "Close presets",
+					onClick: onClose,
+					children: "×"
+				})]
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+				className: "hint small",
+				children: "Click one to add it, or drag it onto the car. Stretch, recolour and stack them to make your own design."
+			}),
+			PRESET_GROUPS.map((group) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+				className: "preset-group",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h4", { children: group }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "preset-grid",
+					children: PRESETS.filter((p) => p.group === group).map((def) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+						type: "button",
+						className: "preset-tile",
+						title: `${def.name}: click to add, or drag onto the car`,
+						draggable: true,
+						onDragStart: (e) => {
+							e.dataTransfer.setData(PRESET_DRAG_TYPE, def.id);
+							e.dataTransfer.effectAllowed = "copy";
+							const canvas = e.currentTarget.querySelector("canvas");
+							if (canvas) e.dataTransfer.setDragImage(canvas, THUMB_W / 4, THUMB_H / 4);
+						},
+						onClick: () => onPlace(def),
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Thumb, { def }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: def.name })]
+					}, def.id))
+				})]
+			}, group))
+		]
+	});
+}
 // src/renderer/screens/Editor.tsx
 var SENT = "Sent! Press RELOAD in the showroom.";
 /** Asked (or wrote our own files) once this session: don't ask again before replacing. */
@@ -35891,6 +37312,18 @@ function Editor({ onBack, onSave }) {
 	const [sending, setSending] = (0, import_react.useState)(false);
 	const [dialog, setDialog] = (0, import_react.useState)(null);
 	const [textEdit, setTextEdit] = (0, import_react.useState)(null);
+	const [presetsOpen, setPresetsOpen] = (0, import_react.useState)(false);
+	/** Adds a preset piece centred on a screen point (default: the middle of the view). */
+	const placePreset = (0, import_react.useCallback)((def, client) => {
+		const view = viewRef.current;
+		const holderEl = holder.current;
+		const st = useEditor.getState();
+		if (!view || !holderEl || !st.panel) return;
+		const r = holderEl.getBoundingClientRect();
+		const at = view.clientToTexture(client?.x ?? r.left + r.width / 2, client?.y ?? r.top + r.height / 2);
+		st.addItem(newPresetItem(def, at, st.panel.width));
+		st.setTool("select");
+	}, []);
 	(0, import_react.useEffect)(() => {
 		if (!notice) return;
 		const t = setTimeout(() => setNotice(null), 8e3);
@@ -36101,37 +37534,63 @@ function Editor({ onBack, onSave }) {
 			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 				className: "editor-body",
 				children: [
-					/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Toolbar, { extra: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-						type: "button",
-						className: "tool",
-						onClick: () => fileInput.current?.click(),
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: "tool-icon",
-							"aria-hidden": true,
-							children: "🖼"
-						}), "Image"]
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-						ref: fileInput,
-						type: "file",
-						"aria-label": "Image file",
-						accept: ".png,.jpg,.jpeg,.webp,.svg,image/png,image/jpeg,image/webp,image/svg+xml",
-						hidden: true,
-						multiple: true,
-						onChange: (e) => {
-							const files = [...e.target.files ?? []];
-							e.target.value = "";
-							addFiles(files);
-						}
-					})] }) }),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Toolbar, { extra: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							className: "tool",
+							onClick: () => fileInput.current?.click(),
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "tool-icon",
+								"aria-hidden": true,
+								children: "🖼"
+							}), "Image"]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							className: presetsOpen ? "tool active" : "tool",
+							"aria-pressed": presetsOpen,
+							onClick: () => setPresetsOpen((o) => !o),
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "tool-icon",
+								"aria-hidden": true,
+								children: "✦"
+							}), "Presets"]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+							ref: fileInput,
+							type: "file",
+							"aria-label": "Image file",
+							accept: ".png,.jpg,.jpeg,.webp,.svg,image/png,image/jpeg,image/webp,image/svg+xml",
+							hidden: true,
+							multiple: true,
+							onChange: (e) => {
+								const files = [...e.target.files ?? []];
+								e.target.value = "";
+								addFiles(files);
+							}
+						})
+					] }) }),
+					presetsOpen && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PresetsPanel, {
+						onPlace: (def) => placePreset(def),
+						onClose: () => setPresetsOpen(false)
+					}),
 					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						className: "canvas-column",
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 							className: "canvas-holder",
 							ref: holder,
-							onDragOver: (e) => e.preventDefault(),
+							onDragOver: (e) => {
+								e.preventDefault();
+								if (e.dataTransfer.types.includes("application/x-livery-preset")) e.dataTransfer.dropEffect = "copy";
+							},
 							onDrop: (e) => {
 								e.preventDefault();
-								addFiles([...e.dataTransfer.files]);
+								const def = presetDef(e.dataTransfer.getData(PRESET_DRAG_TYPE));
+								if (def) placePreset(def, {
+									x: e.clientX,
+									y: e.clientY
+								});
+								else addFiles([...e.dataTransfer.files]);
 							},
 							children: [textEdit && holder.current && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(TextOverlay, {
 								edit: textEdit,
@@ -39723,6 +41182,16 @@ if (window.lmu.isTest) window.__livery = {
 	clientToTexture: (x, y) => getCurrentView().clientToTexture(x, y),
 	getView: () => getCurrentView().getView(),
 	isCanvasReady: () => !!getCurrentView()?.isReady(),
+	/** size and scale of an item's node on screen (follows a resize while the handles move) */
+	nodeSize: (id) => {
+		const n = getCurrentView()?.itemNode(id);
+		return n ? {
+			width: n.width(),
+			height: n.height(),
+			scaleX: n.scaleX(),
+			scaleY: n.scaleY()
+		} : null;
+	},
 	brushCanvasSize: (id) => {
 		const item = useEditor.getState().project.items.find((i) => i.id === id);
 		const cache = window.__liveryBrushes;

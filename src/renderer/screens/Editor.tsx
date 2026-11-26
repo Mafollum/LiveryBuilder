@@ -17,6 +17,8 @@ import { BrushCache } from '../canvas/brush';
 import { ImageRasterCache } from '../canvas/imageRaster';
 import { renderLiveryFiles } from '../export/renderLivery';
 import { Dialog } from '../components/Dialog';
+import { PresetsPanel, PRESET_DRAG_TYPE } from '../components/PresetsPanel';
+import { presetDef, type PresetDef } from '@shared/presets';
 import { plainError } from '../messages';
 
 const SENT = 'Sent! Press RELOAD in the showroom.';
@@ -28,7 +30,7 @@ type Choice = 'backup' | 'replace' | 'cancel';
 type DialogState =
   | { kind: 'replace'; resolve(c: Choice): void }
   | { kind: 'writeError'; message: string; files: { paint: Uint8Array; region: Uint8Array } };
-import { newTextItem } from '../state/factories';
+import { newPresetItem, newTextItem } from '../state/factories';
 import type { TextItem } from '@shared/types';
 
 interface Props { onBack(): void; onSave(): void }
@@ -78,6 +80,19 @@ export function Editor({ onBack, onSave }: Props): React.JSX.Element {
   const [sending, setSending] = useState(false);
   const [dialog, setDialog] = useState<DialogState | null>(null);
   const [textEdit, setTextEdit] = useState<TextEdit | null>(null);
+  const [presetsOpen, setPresetsOpen] = useState(false);
+
+  /** Adds a preset piece centred on a screen point (default: the middle of the view). */
+  const placePreset = useCallback((def: PresetDef, client?: { x: number; y: number }) => {
+    const view = viewRef.current;
+    const holderEl = holder.current;
+    const st = useEditor.getState();
+    if (!view || !holderEl || !st.panel) return;
+    const r = holderEl.getBoundingClientRect();
+    const at = view.clientToTexture(client?.x ?? r.left + r.width / 2, client?.y ?? r.top + r.height / 2);
+    st.addItem(newPresetItem(def, at, st.panel.width));
+    st.setTool('select');
+  }, []);
 
   useEffect(() => {
     if (!notice) return;
@@ -268,6 +283,10 @@ export function Editor({ onBack, onSave }: Props): React.JSX.Element {
                 <span className="tool-icon" aria-hidden>🖼</span>
                 Image
               </button>
+              <button type="button" className={presetsOpen ? 'tool active' : 'tool'} aria-pressed={presetsOpen} onClick={() => setPresetsOpen((o) => !o)}>
+                <span className="tool-icon" aria-hidden>✦</span>
+                Presets
+              </button>
               <input
                 ref={fileInput}
                 type="file"
@@ -284,14 +303,20 @@ export function Editor({ onBack, onSave }: Props): React.JSX.Element {
             </>
           }
         />
+        {presetsOpen && <PresetsPanel onPlace={(def) => placePreset(def)} onClose={() => setPresetsOpen(false)} />}
         <div className="canvas-column">
           <div
             className="canvas-holder"
             ref={holder}
-            onDragOver={(e) => e.preventDefault()}
+            onDragOver={(e) => {
+              e.preventDefault();
+              if (e.dataTransfer.types.includes(PRESET_DRAG_TYPE)) e.dataTransfer.dropEffect = 'copy';
+            }}
             onDrop={(e) => {
               e.preventDefault();
-              void addFiles([...e.dataTransfer.files]);
+              const def = presetDef(e.dataTransfer.getData(PRESET_DRAG_TYPE));
+              if (def) placePreset(def, { x: e.clientX, y: e.clientY });
+              else void addFiles([...e.dataTransfer.files]);
             }}
           >
             {textEdit && holder.current && (

@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import type React from 'react';
 import { FINISHES } from '@shared/finish';
-import type { BrushKind, FinishId, Item } from '@shared/types';
+import type { BrushKind, FinishId, Item, PresetItem } from '@shared/types';
+import { presetColours, presetDef, presetSettings } from '@shared/presets';
 
 export const BRUSH_TYPES: Array<[BrushKind, string]> = [
   ['hard', 'Hard round'],
@@ -62,6 +63,73 @@ function Percent({ label, value, onChange }: { label: string; value: number; onC
       <input type="range" aria-label={label} min={0} max={100} value={Math.round(value * 100)} onChange={(e) => onChange(Number(e.target.value) / 100)} />
       <span className="value">{Math.round(value * 100)}%</span>
     </label>
+  );
+}
+
+const PRESET_HINT = 'Drag the handles to stretch it: the pattern repeats instead of stretching. Flip or turn it to change its direction, and stack pieces to combine them.';
+
+/** Colours, sliders and choices of a preset piece. Sliders are one undo step per drag. */
+function PresetControls({ item }: { item: PresetItem }): React.JSX.Element {
+  const { updateItem, commitTransient } = useEditor.getState();
+  const def = presetDef(item.preset);
+  if (!def) return <p className="hint small">This piece can't be changed in this version of the app.</p>;
+  const colours = presetColours(def, item.colours);
+  const settings = presetSettings(def, item.settings);
+  const setSetting = (key: string, v: number, transient = false) =>
+    updateItem(item.id, { settings: { ...settings, [key]: v } } as Partial<PresetItem>, { transient });
+  return (
+    <>
+      {def.colours.map((slot, i) => (
+        <ColourPicker
+          key={slot.label}
+          label={slot.label}
+          value={colours[i]}
+          onChange={(c, t) => updateItem(item.id, { colours: colours.map((x, k) => (k === i ? c : x)) } as Partial<PresetItem>, { transient: t })}
+          onCommit={commitTransient}
+        />
+      ))}
+      {def.settings.map((s) => {
+        if (s.type === 'choice') {
+          return (
+            <label key={s.key} className="field">
+              <span>{s.label}</span>
+              <select aria-label={s.label} value={settings[s.key]} onChange={(e) => setSetting(s.key, Number(e.target.value))}>
+                {s.options.map((o, i) => (
+                  <option key={o} value={i}>{o}</option>
+                ))}
+              </select>
+            </label>
+          );
+        }
+        if (s.type === 'shuffle') {
+          return (
+            <div key={s.key} className="button-row">
+              <button type="button" onClick={() => setSetting(s.key, 1 + Math.floor(Math.random() * 999999))}>Shuffle</button>
+            </div>
+          );
+        }
+        const v = settings[s.key];
+        return (
+          <label key={s.key} className="field">
+            <span>{s.label}</span>
+            <input
+              type="range"
+              aria-label={s.label}
+              min={s.min}
+              max={s.max}
+              step={1}
+              value={v}
+              onChange={(e) => setSetting(s.key, Number(e.target.value), true)}
+              onPointerUp={commitTransient}
+              onKeyUp={commitTransient}
+              onBlur={commitTransient}
+            />
+            <span className="value">{Math.round(v)}{s.unit === '%' || s.unit === '°' ? s.unit : ''}</span>
+          </label>
+        );
+      })}
+      <p className="hint small">{PRESET_HINT}</p>
+    </>
   );
 }
 
@@ -142,6 +210,7 @@ export function PropertiesPanel({ children }: { children?: React.ReactNode }): R
         </>
       )}
       {item.type === 'image' && <BackgroundTools item={item} />}
+      {item.type === 'preset' && <PresetControls item={item} />}
       {children}
       <label className="field">
         <span>Opacity</span>
