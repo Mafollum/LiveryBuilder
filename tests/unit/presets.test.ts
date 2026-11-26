@@ -123,6 +123,34 @@ describe('smart stretching', () => {
     expect(a.every((k) => b.has(k))).toBe(true);
   });
 
+  it('a longer barcode keeps its bars and adds more', () => {
+    const d = defaults('barcode');
+    const a = polys(presetPrims('barcode', 800, 300, d.settings)).map((p) => p.pts.join(','));
+    const b = polys(presetPrims('barcode', 1600, 300, d.settings)).map((p) => p.pts.join(','));
+    expect(b.length).toBeGreaterThan(a.length * 1.5);
+    expect(b.slice(0, a.length - 1)).toEqual(a.slice(0, a.length - 1));
+  });
+
+  it('a stretched hockey stick keeps its stripe width', () => {
+    const d = defaults('hockey-stick');
+    const legHeight = (w: number) => {
+      const stripe = polys(presetPrims('hockey-stick', w, 900, d.settings)).find((p) => p.c === 0)!;
+      // the left end of the stripe is a vertical edge: its two points at x = 0
+      const ys = stripe.pts.filter((_, i) => i % 2 === 1 && stripe.pts[i - 1] === 0);
+      return Math.max(...ys) - Math.min(...ys);
+    };
+    expect(legHeight(2200)).toBeCloseTo(150, 6);
+    expect(legHeight(4000)).toBeCloseTo(150, 6);
+  });
+
+  it('circuit tracks never touch their neighbours', () => {
+    const d = defaults('circuit-lines');
+    const lines = polys(presetPrims('circuit-lines', 1800, 700, d.settings)).filter((p) => p.c === 0);
+    const spans = lines.map((p) => [Math.min(...p.pts.filter((_, i) => i % 2)), Math.max(...p.pts.filter((_, i) => i % 2))]).sort((a, b) => a[0] - b[0]);
+    expect(spans.length).toBeGreaterThan(3);
+    for (let i = 1; i < spans.length; i++) expect(spans[i][0]).toBeGreaterThan(spans[i - 1][1]);
+  });
+
   it('Shuffle changes the layout', () => {
     const d = defaults('shards');
     const a = presetPrims('shards', 1800, 700, { ...d.settings, seed: 1 });
@@ -139,7 +167,7 @@ describe('smart stretching', () => {
   });
 
   it('never makes more than the element limit, even with tiny cells in a huge box', () => {
-    for (const id of ['hexagon-fade', 'dot-fade', 'chequered-flag', 'digital-camo', 'triangle-mosaic', 'shards']) {
+    for (const id of ['hexagon-fade', 'dot-fade', 'chequered-flag', 'digital-camo', 'triangle-mosaic', 'shards', 'barcode', 'diagonal-stripes', 'circuit-lines', 'pixel-dissolve', 'stars', 'topographic-lines', 'houndstooth']) {
       const def = presetDef(id)!;
       const tiny: Record<string, number> = {};
       for (const s of def.settings) if (s.type === 'number') tiny[s.key] = s.min;

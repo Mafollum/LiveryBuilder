@@ -62,6 +62,24 @@ export const PRESETS: ReadonlyArray<PresetDef> = [
       num('height', 'Wave height', 0, 100, 60, '%'), num('thick', 'Thickness', 4, 200, 34, 'px'),
     ],
   },
+  {
+    id: 'hockey-stick', name: 'Hockey stick', group: 'Stripes', design: 'hockey', size: [2200, 900],
+    colours: [{ label: 'Stripe colour', default: '#d0202e' }, { label: 'Pinstripe colour', default: '#111111' }],
+    settings: [
+      num('width', 'Stripe width', 10, 600, 150, 'px'), num('pin', 'Pinstripe width', 0, 80, 16, 'px'),
+      num('pinGap', 'Pinstripe gap', 0, 80, 14, 'px'), num('corner', 'Rounded corner', 0, 100, 45, '%'),
+    ],
+  },
+  {
+    id: 'diagonal-stripes', name: 'Diagonal stripes', group: 'Stripes', design: 'diagonal', size: [1600, 400],
+    colours: [{ label: 'Stripe colour', default: '#ffc400' }, { label: 'Second colour', default: '#111111' }],
+    settings: [num('width', 'Stripe width', 8, 400, 90, 'px'), num('slant', 'Slant', -60, 60, 40, '°'), choice('second', 'Between stripes', ['Second colour', 'See-through'])],
+  },
+  {
+    id: 'barcode', name: 'Barcode', group: 'Stripes', design: 'barcode', size: [1400, 420],
+    colours: [{ label: 'Bar colour', default: '#111111' }],
+    settings: [num('unit', 'Thinnest bar', 2, 100, 14, 'px'), num('density', 'Amount', 10, 100, 60, '%'), fade(0), shuffle],
+  },
   // ---- Arrows & curves
   {
     id: 'chevrons', name: 'Chevrons', group: 'Arrows & curves', design: 'chevrons', size: [1500, 520],
@@ -86,6 +104,16 @@ export const PRESETS: ReadonlyArray<PresetDef> = [
     colours: [{ label: 'Ray colour', default: '#ffb000' }],
     settings: [num('rays', 'Rays', 4, 48, 18), num('width', 'Ray width', 10, 90, 50, '%'), num('inner', 'Centre gap', 0, 80, 8, '%'), choice('centre', 'Centre', ['Left edge', 'Middle', 'Bottom left'])],
   },
+  {
+    id: 'flames', name: 'Flames', group: 'Arrows & curves', design: 'flames', size: [1800, 700],
+    colours: [{ label: 'Flame colour', default: '#ff5a00' }, { label: 'Inner flame colour', default: '#ffd000' }],
+    settings: [num('count', 'Flames', 2, 12, 5), num('vary', 'Length variety', 0, 100, 55, '%'), num('curl', 'Curl', 0, 100, 70, '%'), num('inner', 'Inner flames', 0, 90, 60, '%'), shuffle],
+  },
+  {
+    id: 'lightning-bolt', name: 'Lightning bolt', group: 'Arrows & curves', design: 'bolt', size: [1600, 520],
+    colours: [{ label: 'Bolt colour', default: '#ffd000' }],
+    settings: [num('zigs', 'Zigzags', 2, 8, 2), num('thick', 'Thickness', 0, 100, 45, '%')],
+  },
   // ---- Geometric
   {
     id: 'shards', name: 'Shards', group: 'Geometric', design: 'shards', size: [1800, 720],
@@ -106,6 +134,14 @@ export const PRESETS: ReadonlyArray<PresetDef> = [
     id: 'honeycomb', name: 'Honeycomb', group: 'Geometric', design: 'hex', size: [1400, 700],
     colours: [{ label: 'Line colour', default: '#111111' }],
     settings: [num('size', 'Hexagon size', 20, 400, 110, 'px'), num('gap', 'Line width', 0, 100, 12, 'px'), fade(0), choice('style', 'Style', ['Filled', 'Outline'], 1)],
+  },
+  {
+    id: 'circuit-lines', name: 'Circuit lines', group: 'Geometric', design: 'circuit', size: [1800, 700],
+    colours: [{ label: 'Line colour', default: '#00a3c4' }, { label: 'Pad colour', default: '#0a3d62' }],
+    settings: [
+      num('spacing', 'Line spacing', 20, 400, 70, 'px'), num('thick', 'Line width', 2, 60, 10, 'px'),
+      num('density', 'Amount', 10, 100, 75, '%'), fade(60), choice('pads', 'Ends', ['Rings', 'Dots']), shuffle,
+    ],
   },
   // ---- Fades
   {
@@ -131,6 +167,11 @@ export const PRESETS: ReadonlyArray<PresetDef> = [
     colours: [{ label: 'Square colour', default: '#111111' }, { label: 'Other square colour', default: '#ffffff' }],
     settings: [num('square', 'Square size', 10, 400, 90, 'px'), fade(85), choice('squares', 'Squares', ['Both colours', 'First colour only'], 1)],
   },
+  {
+    id: 'pixel-dissolve', name: 'Pixel dissolve', group: 'Fades', design: 'dissolve', size: [1600, 600],
+    colours: [{ label: 'Pixel colour', default: '#111111' }],
+    settings: [num('square', 'Pixel size', 8, 300, 50, 'px'), num('start', 'Dissolve starts', 0, 90, 20, '%'), num('gap', 'Gap', 0, 60, 0, 'px'), shuffle],
+  },
   // ---- Patterns
   {
     id: 'chequered-flag', name: 'Chequered flag', group: 'Patterns', design: 'checker', size: [1400, 500],
@@ -146,6 +187,24 @@ export const PRESETS: ReadonlyArray<PresetDef> = [
     id: 'tiger-stripes', name: 'Tiger stripes', group: 'Patterns', design: 'tiger', size: [1600, 620],
     colours: [{ label: 'Stripe colour', default: '#111111' }],
     settings: [num('spacing', 'Spacing', 40, 800, 200, 'px'), num('thick', 'Thickness', 10, 90, 40, '%'), num('wobble', 'Wobble', 0, 100, 50, '%'), shuffle],
+  },
+  {
+    id: 'stars', name: 'Stars', group: 'Patterns', design: 'stars', size: [1600, 600],
+    colours: [{ label: 'Star colour', default: '#1d3f8f' }],
+    settings: [
+      num('size', 'Star size', 10, 600, 110, 'px'), num('spacing', 'Spacing', 20, 800, 170, 'px'), num('points', 'Points', 4, 8, 5),
+      num('jitter', 'Scatter', 0, 100, 60, '%'), fade(60), shuffle,
+    ],
+  },
+  {
+    id: 'topographic-lines', name: 'Topographic lines', group: 'Patterns', design: 'topo', size: [1600, 800],
+    colours: [{ label: 'Line colour', default: '#111111' }],
+    settings: [num('scale', 'Hill size', 100, 2000, 600, 'px'), num('lines', 'Lines', 3, 20, 10), num('thick', 'Line width', 2, 60, 9, 'px'), shuffle],
+  },
+  {
+    id: 'houndstooth', name: 'Houndstooth', group: 'Patterns', design: 'houndstooth', size: [1400, 600],
+    colours: [{ label: 'Check colour', default: '#111111' }, { label: 'Second colour', default: '#ffffff' }],
+    settings: [num('size', 'Check size', 10, 300, 60, 'px'), choice('background', 'Between checks', ['Second colour', 'See-through'])],
   },
 ];
 

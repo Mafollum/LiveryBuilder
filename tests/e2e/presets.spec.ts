@@ -211,3 +211,23 @@ test('presets are saved in projects and come back the same', async () => {
     await again.app.close();
   }
 });
+
+test('every preset in the panel can be added and drawn', async () => {
+  const { app, page } = await open();
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  try {
+    const tiles = page.locator('.preset-tile');
+    const n = await tiles.count();
+    expect(n).toBe(await page.evaluate(() => document.querySelectorAll('.preset-group .preset-tile').length));
+    expect(n).toBeGreaterThanOrEqual(29);
+    for (let i = 0; i < n; i++) await tiles.nth(i).click();
+    await expect.poll(async () => (await items(page)).length).toBe(n);
+    expect(new Set((await items(page)).map((it: PresetItem) => it.preset)).size).toBe(n);
+    await page.waitForTimeout(300);
+    expect(errors).toEqual([]);
+  } finally {
+    await app.close();
+  }
+});

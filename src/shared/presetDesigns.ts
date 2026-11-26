@@ -16,7 +16,8 @@ export type Prim =
 
 export type DesignId =
   | 'stripes' | 'bands' | 'speedlines' | 'waves' | 'chevrons' | 'sawtooth' | 'swoosh' | 'sunburst'
-  | 'shards' | 'mosaic' | 'hex' | 'fade' | 'dots' | 'linefade' | 'checker' | 'camo' | 'tiger';
+  | 'shards' | 'mosaic' | 'hex' | 'fade' | 'dots' | 'linefade' | 'checker' | 'camo' | 'tiger'
+  | 'hockey' | 'diagonal' | 'barcode' | 'flames' | 'bolt' | 'circuit' | 'dissolve' | 'stars' | 'topo' | 'houndstooth';
 
 type Design = (w: number, h: number, s: Record<string, number>) => Prim[];
 
@@ -564,7 +565,329 @@ const tiger: Design = (w, h, s) => {
   return out;
 };
 
+/** A band of half-width `half` (one value, or one per point) along a polyline, with mitred corners. */
+function ribbon(pts: number[], half: number | number[]): number[] {
+  const n = pts.length / 2;
+  const left: number[] = [];
+  const right: number[] = [];
+  const dir = (a: number, b: number) => {
+    const dx = pts[2 * b] - pts[2 * a], dy = pts[2 * b + 1] - pts[2 * a + 1];
+    const l = Math.hypot(dx, dy) || 1;
+    return [dx / l, dy / l];
+  };
+  for (let k = 0; k < n; k++) {
+    const hw = typeof half === 'number' ? half : half[k];
+    const d1 = k > 0 ? dir(k - 1, k) : dir(k, k + 1);
+    const d2 = k < n - 1 ? dir(k, k + 1) : d1;
+    let mx = -(d1[1] + d2[1]), my = d1[0] + d2[0];
+    const ml = Math.hypot(mx, my) || 1;
+    mx /= ml; my /= ml;
+    // mitre: longer offset at corners so the band keeps its width, capped for very sharp turns
+    const m = Math.min(3 * hw, hw / Math.max(0.3, mx * -d2[1] + my * d2[0]));
+    const x = pts[2 * k], y = pts[2 * k + 1];
+    left.push(x - mx * m, y - my * m);
+    right.push(x + mx * m, y + my * m);
+  }
+  const out = [...left];
+  for (let k = right.length - 2; k >= 0; k -= 2) out.push(right[k], right[k + 1]);
+  return out;
+}
+
+/** A circle (or ring when `hole` > 0) as a polygon. */
+function ring(cx: number, cy: number, r: number, hole = 0): { pts: number[]; holes?: number[][] } {
+  const circle = (rad: number) => {
+    const out: number[] = [];
+    for (let k = 0; k < 28; k++) out.push(cx + rad * Math.cos((k * Math.PI) / 14), cy + rad * Math.sin((k * Math.PI) / 14));
+    return out;
+  };
+  return hole > 0 ? { pts: circle(r), holes: [circle(hole)] } : { pts: circle(r) };
+}
+
+/** A stripe that runs along the bottom and sweeps up the right-hand side, with optional pinstripes either side. */
+const hockey: Design = (w, h, s) => {
+  const pin = s.pin, gap = pin > 0 ? s.pinGap : 0;
+  const t = Math.max(1, Math.min(s.width, Math.min(w, h) - 2 * (pin + gap)));
+  const R = (s.corner / 100) * Math.min(w, h) * 0.8;
+  /** the L-shaped edge `d` px in from the outside */
+  const edge = (d: number) => {
+    const pts = [0, h - d];
+    if (R > d) {
+      for (let k = 0; k <= 16; k++) {
+        const a = Math.PI / 2 - (k * Math.PI) / 32;
+        pts.push(w - R + (R - d) * Math.cos(a), h - R + (R - d) * Math.sin(a));
+      }
+    } else pts.push(w - d, h - d);
+    pts.push(w - d, 0);
+    return pts;
+  };
+  const band = (d0: number, d1: number, c: number): Prim => {
+    const a = edge(d0), b = edge(d1);
+    const pts = [...a];
+    for (let k = b.length - 2; k >= 0; k -= 2) pts.push(b[k], b[k + 1]);
+    return poly(pts, { c });
+  };
+  const out: Prim[] = [];
+  if (pin > 0) out.push(band(0, pin, 1));
+  out.push(band(pin + gap, pin + gap + t, 0));
+  if (pin > 0) out.push(band(pin + 2 * gap + t, 2 * pin + 2 * gap + t, 1));
+  return out;
+};
+
+/** Even slanted stripes, two colours (hazard stripes) or one. */
+const diagonal: Design = (w, h, s) => {
+  const sw = Math.max(s.width, w / 4000, 1);
+  const off = h * Math.tan((s.slant * Math.PI) / 180);
+  const box = rect(0, 0, w, h);
+  const out: Prim[] = [];
+  if (s.second === 0) out.push(poly(box, { c: 1 }));
+  const k0 = Math.floor(-Math.abs(off) / (2 * sw)) - 1;
+  const k1 = Math.ceil((w + Math.abs(off)) / (2 * sw)) + 1;
+  for (let k = k0; k <= k1; k++) {
+    const xc = k * 2 * sw;
+    const c = clipConvex([xc + off / 2 - sw / 2, 0, xc + off / 2 + sw / 2, 0, xc - off / 2 + sw / 2, h, xc - off / 2 - sw / 2, h], box);
+    if (c.length) out.push(poly(c, { c: 0 }));
+  }
+  return out;
+};
+
+/** Bars of random widths like a barcode, optionally thinning out towards the right. */
+const barcode: Design = (w, h, s) => {
+  const u = Math.max(s.unit, w / 4000, 1);
+  const out: Prim[] = [];
+  let x = 0;
+  for (let k = 0; x < w && k < MAX_ELEMENTS; k++) {
+    const r = rng(hash(s.seed, k, 31));
+    const v = [r(), r(), r(), r()];
+    const bw = u * (1 + Math.floor(v[0] * 4));
+    const gap = u * (1 + Math.floor(v[1] * 3));
+    if (v[2] < s.density / 100 && v[3] >= (s.fade / 100) * clamp01(x / w)) out.push(poly(rect(x, 0, bw, h), { c: 0 }));
+    x += bw + gap;
+  }
+  return out;
+};
+
+/** Flame tongues licking from the left edge to the right, with smaller inner flames. */
+const flames: Design = (w, h, s) => {
+  const n = s.count;
+  const slot = h / n;
+  const curl = (s.curl / 100) * slot * 0.9;
+  const N = 40;
+  const tongue = (yc: number, len: number, base: number, phase: number) => {
+    const upper: number[] = [];
+    const lower: number[] = [];
+    for (let q = 0; q <= N; q++) {
+      const t = q / N;
+      const x = t * len;
+      // the curl grows towards the tip; the body bulges a little before narrowing to a point
+      const y = yc + curl * Math.sin(phase + t * Math.PI * 2) * Math.pow(t, 1.3);
+      const hw = base * Math.pow(1 - t, 0.9) * (1 + 0.45 * Math.sin(Math.PI * t));
+      upper.push(x, y - hw);
+      lower.push(x, y + hw);
+    }
+    const pts = [-1, upper[1], ...upper];
+    for (let q = lower.length - 2; q >= 0; q -= 2) pts.push(lower[q], lower[q + 1]);
+    pts.push(-1, lower[1]);
+    return pts;
+  };
+  const shapes = Array.from({ length: n }, (_, i) => {
+    const r = rng(hash(s.seed, i, 41));
+    return { yc: (i + 0.5) * slot, len: w * (1 - (s.vary / 100) * 0.6 * r()), phase: r() * Math.PI * 2 };
+  });
+  const out: Prim[] = shapes.map((f) => poly(tongue(f.yc, f.len, slot * 0.75, f.phase), { c: 0 }));
+  const inner = s.inner / 100;
+  if (inner > 0) for (const f of shapes) out.push(poly(tongue(f.yc, f.len * inner, slot * 0.75 * 0.55, f.phase), { c: 1 }));
+  return out;
+};
+
+/**
+ * A lightning bolt pointing right: slanted bars that overlap at each joint (the ⚡ step),
+ * getting thinner and ending in a point.
+ */
+const bolt: Design = (w, h, s) => {
+  const n = s.zigs;
+  const seg = w / n;
+  const T0 = h * (0.5 + 0.4 * (s.thick / 100));
+  const yA = T0 / 2, yB = h - T0 / 2;
+  const slope = (yB - yA) / seg;
+  const ov = seg * 0.2;
+  const T = (x: number) => T0 * (1 - 0.45 * clamp01(x / w));
+  const out: Prim[] = [];
+  for (let k = 0; k < n; k++) {
+    const x0 = k * seg;
+    const last = k === n - 1;
+    const xa = k > 0 ? x0 - ov : 0;
+    const xb = last ? w : x0 + seg + ov;
+    const yc = (x: number) => yA + slope * (x - x0);
+    const ta = T(xa) / 2, tb = last ? 0 : T(xb) / 2;
+    out.push(poly([xa, yc(xa) - ta, xb, yc(xb) - tb, xb, yc(xb) + tb, xa, yc(xa) + ta], { c: 0 }));
+  }
+  return out;
+};
+
+/** Circuit-board tracks: parallel lines with 45° jogs ending in pads; they never cross. */
+const circuit: Design = (w, h, s) => {
+  const sp = Math.max(s.spacing, Math.sqrt((w * h) / 3000), 4);
+  const t = Math.min(s.thick, sp * 0.3);
+  const pad = t * 1.5;
+  const lines: Prim[] = [];
+  const pads: Prim[] = [];
+  const addPad = (x: number, y: number) => {
+    const r = ring(x, y, pad, s.pads === 0 ? pad * 0.45 : 0);
+    pads.push(poly(r.pts, { c: 1 }, r.holes ? { holes: r.holes } : {}));
+  };
+  for (let j = 0; j * sp < h; j++) {
+    const r = rng(hash(s.seed, j, 21));
+    const v = [r(), r(), r(), r()];
+    if (v[0] > s.density / 100) continue;
+    // every track stays between its own line and half a spacing below it, so neighbours never meet
+    const y0 = (j + 0.25) * sp;
+    const xs = v[1] < 0.35 ? v[2] * w * 0.3 : -t;
+    const xe = s.fade > 0 ? w * (1 - (s.fade / 100) * v[3]) : w + t;
+    if (xe - xs < sp) continue;
+    let x = xs, y = y0;
+    const pts = [x, y];
+    for (let k = 0; k < 1000; k++) {
+      const run = sp * (1.5 + 5 * unit(s.seed, j, k, 22));
+      if (x + run + sp / 2 >= xe) { pts.push(xe, y); break; }
+      x += run;
+      pts.push(x, y);
+      y = y === y0 ? y0 + sp / 2 : y0;
+      x += sp / 2;
+      pts.push(x, y);
+    }
+    lines.push(poly(ribbon(pts, t / 2), { c: 0 }));
+    if (xs > 0) addPad(pts[0], pts[1]);
+    if (xe < w) addPad(pts[pts.length - 2], pts[pts.length - 1]);
+  }
+  return [...lines, ...pads];
+};
+
+/** Squares breaking up towards the right, like a picture dissolving into pixels. */
+const dissolve: Design = (w, h, s) => {
+  const sq = capCell(s.square, w, h);
+  const nx = Math.ceil(w / sq), ny = Math.ceil(h / sq);
+  const start = s.start / 100;
+  const gap = Math.min(s.gap, sq * 0.8);
+  const on = (i: number, j: number) => unit(s.seed, i, j, 17) >= clamp01(((i + 0.5) * sq / w - start) / Math.max(1e-6, 1 - start));
+  const out: Prim[] = [];
+  for (let j = 0; j < ny; j++) {
+    if (gap > 0) {
+      for (let i = 0; i < nx; i++) if (on(i, j)) out.push(poly(rect(i * sq + gap / 2, j * sq + gap / 2, sq - gap, sq - gap), { c: 0 }));
+      continue;
+    }
+    // touching squares: one rectangle per run, so no hairlines between them
+    let run = -1;
+    for (let i = 0; i <= nx; i++) {
+      const lit = i < nx && on(i, j);
+      if (lit && run < 0) run = i;
+      if (!lit && run >= 0) {
+        out.push(poly(rect(run * sq, j * sq, (i - run) * sq, sq), { c: 0 }));
+        run = -1;
+      }
+    }
+  }
+  return out;
+};
+
+/** Scattered stars that get smaller towards the right. */
+const stars: Design = (w, h, s) => {
+  const sp = capCell(s.spacing, w, h);
+  const jit = s.jitter / 100;
+  const n = s.points;
+  const inner = n === 5 ? 0.4 : 0.5;
+  const out: Prim[] = [];
+  for (let j = 0; j * sp < h + sp; j++) {
+    for (let i = 0; i * sp < w + sp; i++) {
+      const r = rng(hash(s.seed, i, j, 13));
+      const v = [r(), r(), r(), r()];
+      const cx = (i + 0.5 + (v[0] - 0.5) * jit) * sp;
+      const cy = (j + 0.5 + (v[1] - 0.5) * jit) * sp;
+      const f = 1 - (s.fade / 100) * clamp01(cx / w);
+      const R = (s.size / 2) * f * (1 - 0.4 * jit * v[2]);
+      if (R < 1) continue;
+      const rot = -Math.PI / 2 + (v[3] - 0.5) * jit;
+      const pts: number[] = [];
+      for (let k = 0; k < 2 * n; k++) {
+        const a = rot + (k * Math.PI) / n;
+        const rad = k % 2 ? R * inner : R;
+        pts.push(cx + rad * Math.cos(a), cy + rad * Math.sin(a));
+      }
+      out.push(poly(pts, { c: 0 }));
+    }
+  }
+  return out;
+};
+
+/** Contour lines of a smooth random landscape, like a map. */
+const topo: Design = (w, h, s) => {
+  const scale = s.scale;
+  const g = Math.max(scale / 20, Math.sqrt((w * h) / 40000), 2);
+  const nx = Math.ceil(w / g) + 1, ny = Math.ceil(h / g) + 1;
+  const val = new Float64Array((nx + 1) * (ny + 1));
+  for (let j = 0; j <= ny; j++) for (let i = 0; i <= nx; i++) {
+    const x = (i * g) / scale, y = (j * g) / scale;
+    val[j * (nx + 1) + i] = 0.7 * valueNoise(x, y, s.seed) + 0.3 * valueNoise(x / 0.45, y / 0.45, s.seed + 77);
+  }
+  const t = s.thick;
+  const out: Prim[] = [];
+  const seg = (x1: number, y1: number, x2: number, y2: number) => {
+    if (out.length >= MAX_ELEMENTS) return;
+    const dx = x2 - x1, dy = y2 - y1;
+    const l = Math.hypot(dx, dy) || 1;
+    const ux = (dx / l) * (t / 2), uy = (dy / l) * (t / 2);
+    // square ends that overlap the next piece of the same line
+    out.push(poly([x1 - ux + uy, y1 - uy - ux, x2 + ux + uy, y2 + uy - ux, x2 + ux - uy, y2 + uy + ux, x1 - ux - uy, y1 - uy + ux], { c: 0 }));
+  };
+  for (let l = 1; l <= s.lines && out.length < MAX_ELEMENTS; l++) {
+    const level = 0.2 + (0.6 * l) / (s.lines + 1);
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+      const v0 = val[j * (nx + 1) + i], v1 = val[j * (nx + 1) + i + 1];
+      const v2 = val[(j + 1) * (nx + 1) + i + 1], v3 = val[(j + 1) * (nx + 1) + i];
+      const idx = (v0 > level ? 1 : 0) | (v1 > level ? 2 : 0) | (v2 > level ? 4 : 0) | (v3 > level ? 8 : 0);
+      if (idx === 0 || idx === 15) continue;
+      const x = i * g, y = j * g;
+      const lerp = (a: number, b: number) => (level - a) / (b - a);
+      const top = [x + g * lerp(v0, v1), y], rightE = [x + g, y + g * lerp(v1, v2)];
+      const bottom = [x + g * lerp(v3, v2), y + g], leftE = [x, y + g * lerp(v0, v3)];
+      const pairs: Record<number, number[][][]> = {
+        1: [[leftE, top]], 2: [[top, rightE]], 3: [[leftE, rightE]], 4: [[rightE, bottom]],
+        5: [[leftE, top], [rightE, bottom]], 6: [[top, bottom]], 7: [[leftE, bottom]], 8: [[bottom, leftE]],
+        9: [[bottom, top]], 10: [[top, rightE], [bottom, leftE]], 11: [[bottom, rightE]], 12: [[rightE, leftE]],
+        13: [[rightE, top]], 14: [[top, leftE]],
+      };
+      for (const [a, b] of pairs[idx]) seg(a[0], a[1], b[0], b[1]);
+    }
+  }
+  return out;
+};
+
+/** The classic houndstooth check: dark squares joined by diagonal teeth. */
+const houndstooth: Design = (w, h, s) => {
+  const q = capCell(s.size, w, h, MAX_ELEMENTS / 6) / 4;
+  const R = 8 * q;
+  const out: Prim[] = [];
+  if (s.background === 0) out.push(poly(rect(0, 0, w, h), { c: 1 }));
+  // a diagonal band a <= u + v <= b (in units of q)
+  const band = (a: number, b: number) => [a + 20, -20, b + 20, -20, b - 20, 20, a - 20, 20];
+  const unitShapes: number[][] = [rect(0, 0, 4, 4)];
+  for (const [a, b] of [[2.5, 4.5], [6.5, 8.5], [10.5, 12.5]]) {
+    const c = clipConvex(band(a, b), rect(4, 0, 4, 4));
+    if (c.length) unitShapes.push(c);
+  }
+  for (const [a, b] of [[4.5, 6.5], [8.5, 10.5]]) {
+    const c = clipConvex(band(a, b), rect(0, 4, 4, 4));
+    if (c.length) unitShapes.push(c);
+  }
+  for (let tj = 0; tj * R < h; tj++) {
+    for (let ti = 0; ti * R < w; ti++) {
+      for (const shape of unitShapes) out.push(poly(shape.map((v, k) => (k % 2 ? tj * R : ti * R) + v * q), { c: 0 }));
+    }
+  }
+  return out;
+};
+
 export const DESIGNS: Record<DesignId, Design> = {
   stripes, bands, speedlines, waves, chevrons, sawtooth, swoosh, sunburst,
   shards, mosaic, hex, fade, dots, linefade, checker, camo, tiger,
+  hockey, diagonal, barcode, flames, bolt, circuit, dissolve, stars, topo, houndstooth,
 };

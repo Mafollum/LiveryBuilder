@@ -39,9 +39,11 @@ You can still build a self-contained Windows zip with `npm run dist:win` (see De
    background (logos), **Remove background (automatic)** finds the subject of a photo, and
    **Restore original** undoes either.
    **Presets** opens a library of ready-made design pieces like those on real race cars:
-   racing stripes, colour bands, speed lines, waves, chevrons, sawtooth edges, swooshes,
-   sunbursts, shards, triangle mosaics, hexagons, colour/dot/line/chequered fades, a
-   chequered flag, digital camo and tiger stripes. Click one or drag it onto the car, then
+   racing stripes, colour bands, speed lines, waves, a hockey stick, diagonal (hazard)
+   stripes, a barcode, chevrons, sawtooth edges, swooshes, sunbursts, flames, a lightning
+   bolt, shards, triangle mosaics, hexagons, circuit lines, colour/dot/line/chequered fades,
+   a pixel dissolve, a chequered flag, digital camo, tiger stripes, stars, topographic lines
+   and houndstooth. Click one or drag it onto the car, then
    recolour it and adjust its sliders. Stretching a piece repeats its pattern instead of
    stretching it; stack several to make your own design.
    Where the car's number boards and mandatory stickers go is shown on top of your design
